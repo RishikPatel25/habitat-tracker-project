@@ -5,8 +5,12 @@ export const THEME_PALETTES = {
   'clean-light': { dark: ['#111318', '#191c22', '#f3f4f6', '#a7adb7', '#343941', '#cbd2dd'], light: ['#f3f5f7', '#ffffff', '#20252c', '#5b6470', '#d7dce2', '#364152'] },
   violet: { dark: ['#111019', '#191724', '#f3f0ff', '#b4aec7', '#373148', '#a78bfa'], light: ['#f5f3fa', '#ffffff', '#292333', '#625b70', '#ddd7e8', '#7653c6'] },
   sage: { dark: ['#1d241f', '#272f29', '#eff4ed', '#aebcae', '#414c43', '#8eb49a'], light: ['#f0f2eb', '#fbfcf8', '#25302a', '#59675f', '#d1d9d1', '#557c66'] },
+  ocean: { dark: ['#08151b', '#10232b', '#e8f5f5', '#a2bbbb', '#29444d', '#52a8a0'], light: ['#eef6f5', '#fbffff', '#223a3a', '#5a7473', '#d2e1df', '#287c78'] },
+  rose: { dark: ['#171015', '#24181f', '#f6edf2', '#b9a3af', '#44313c', '#dc7b9c'], light: ['#f8f0f4', '#fffafd', '#352530', '#715d69', '#e6d8e1', '#b44d73'] },
 };
-export const THEME_SWATCHES = ['#557c66', '#4d9b75', '#4f86c6', '#c66b4e', '#d38b32', '#d95d83', '#a78bfa', '#d9dee8'];
+export const THEME_PRESET_ORDER = ['obsidian', 'midnight', 'violet', 'sage', 'ocean', 'rose', 'clean-light'];
+export const THEME_PRESET_LABELS = { obsidian: 'Obsidian', midnight: 'Midnight', violet: 'Amethyst', sage: 'Sage', ocean: 'Ocean', rose: 'Rosewood', 'clean-light': 'Porcelain' };
+export const THEME_PREFERRED_APPEARANCE = { obsidian: 'dark', midnight: 'dark', violet: 'dark', sage: 'light', ocean: 'dark', rose: 'dark', 'clean-light': 'light' };
 
 export function validHex(value) { return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value); }
 

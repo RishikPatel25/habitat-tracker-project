@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { THEME_DEFAULT, THEME_PALETTES, THEME_SWATCHES, validHex, normalizeTheme, paletteFor, relativeLuminance, contrastColor } from '../src/features/themes/palette.js';
+import { readFile } from 'node:fs/promises';
+import { THEME_DEFAULT, THEME_PALETTES, THEME_PRESET_ORDER, THEME_PRESET_LABELS, THEME_PREFERRED_APPEARANCE, validHex, normalizeTheme, paletteFor, relativeLuminance, contrastColor } from '../src/features/themes/palette.js';
 import { createSafeStorage } from '../src/features/storage/localStorage.js';
 import { calculateDashboardAnalytics } from '../src/features/analytics/calculations.js';
 
@@ -34,7 +35,13 @@ test('custom colors and density normalize safely, and invalid values fall back t
   for (const invalid of ['red', '#123', '#12zz00', null]) assert.equal(validHex(invalid), false);
   assert.equal(normalizeTheme({ preset:'unknown', appearance:'sepia', accent:'blue', background:'no', surface:'#123', density:'huge' }).preset, THEME_DEFAULT.preset);
   assert.equal(normalizeTheme({ density:'huge' }).density, THEME_DEFAULT.density);
-  assert.equal(THEME_SWATCHES.length > 0, true);
+  assert.equal(THEME_PRESET_ORDER.length, 7);
+  for (const preset of THEME_PRESET_ORDER) {
+    assert.ok(THEME_PRESET_LABELS[preset], `missing label for ${preset}`);
+    assert.ok(['dark', 'light'].includes(THEME_PREFERRED_APPEARANCE[preset]), `missing default appearance for ${preset}`);
+    assert.equal(THEME_PALETTES[preset].dark.length, 6);
+    assert.equal(THEME_PALETTES[preset].light.length, 6);
+  }
 });
 
 test('theme and dashboard settings persist without replacing habit or analytics data', () => {
@@ -63,4 +70,13 @@ test('switching among themes leaves the analytics snapshot identical for the sam
     paletteFor(normalizeTheme({ preset, appearance }));
     assert.deepEqual(calculateDashboardAnalytics(input), before);
   }
+});
+
+test('customizer offers coordinated themes and dashboard surfaces follow their palette variables', async () => {
+  const html = await readFile(new URL('../tracker.html', import.meta.url), 'utf8');
+  const styles = await readFile(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.match(html, /id="themePresets"/);
+  assert.doesNotMatch(html, /id="themeBackground"|id="themeSurface"/);
+  assert.match(styles, /html\[data-preset=obsidian\]\[data-theme=dark\] body\{[^}]*var\(--bg\)/);
+  assert.match(styles, /#app>\.rank\{background:color-mix\(in srgb,var\(--surface\)/);
 });
