@@ -202,26 +202,20 @@ try {
 
 <div class="modal theme-modal" id="themeModal" role="dialog" aria-modal="true" aria-labelledby="themeTitle" aria-hidden="true" onclick="if(event.target===this)closeThemeSettings()">
   <section class="box">
-    <div class="theme-head"><div class="theme-heading"><p class="theme-kicker">WORKSPACE DESIGN</p><h2 class="theme-title" id="themeTitle">Make it yours</h2><p class="sub">Shape the colors and rhythm of your Ritual Habit space.</p></div><button class="ic" type="button" onclick="closeThemeSettings()" aria-label="Close theme settings">&times;</button></div>
-    <div class="theme-preview" aria-label="Live preview of your workspace theme">
-      <div class="theme-preview-top"><span class="theme-preview-mark" aria-hidden="true">R</span><div><strong>Your workspace</strong><small id="themePreviewVariant">Obsidian · Dark mode</small></div><span class="theme-preview-live"><i></i> LIVE PREVIEW</span></div>
-      <div class="theme-preview-summary"><div><span>THIS WEEK</span><strong>Small steps add up</strong></div><b>4 <small>/ 6 days</small></b></div>
-      <div class="theme-preview-track" aria-hidden="true"><i></i></div>
-      <div class="theme-preview-days" aria-hidden="true"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i></i><i></i><i></i></div>
-    </div>
+    <div class="theme-head"><div class="theme-heading"><h2 class="theme-title" id="themeTitle">Customize</h2><p class="sub">Choose colors and spacing that feel right.</p></div><button class="ic" type="button" onclick="closeThemeSettings()" aria-label="Close theme settings">&times;</button></div>
     <div class="theme-form">
-      <div class="theme-field"><label for="themePreset">Starting style</label><select id="themePreset"><option value="midnight">Midnight</option><option value="obsidian">Obsidian Black</option><option value="clean-light">Clean Light</option><option value="violet">Violet</option><option value="sage">Sage</option></select></div>
+      <div class="theme-field"><label for="themePreset">Theme</label><select id="themePreset"><option value="midnight">Midnight</option><option value="obsidian">Obsidian Black</option><option value="clean-light">Clean Light</option><option value="violet">Violet</option><option value="sage">Sage</option></select></div>
       <div class="theme-field"><label for="themeAppearance">Appearance</label><select id="themeAppearance"><option value="dark">Dark</option><option value="light">Light</option></select></div>
-      <div class="theme-field full"><span>Choose an accent</span><div class="swatches" id="themeSwatches" aria-label="Curated accent colors"></div></div>
+      <div class="theme-field full"><span>Accent</span><div class="swatches" id="themeSwatches" aria-label="Curated accent colors"></div></div>
       <div class="theme-colors theme-field full">
-        <div class="theme-field"><label for="themeAccent">Custom accent</label><div class="theme-color-input"><span class="theme-color-chip" id="themeAccentChip" aria-hidden="true"></span><input id="themeAccent" type="text" inputmode="text" autocomplete="off" spellcheck="false" maxlength="7" pattern="#[0-9a-fA-F]{6}" placeholder="#557C66" value="#557c66" aria-describedby="themeColorMessage"></div></div>
-        <div class="theme-field"><label for="themeBackground">Workspace background</label><div class="theme-color-input"><span class="theme-color-chip" id="themeBackgroundChip" aria-hidden="true"></span><input id="themeBackground" type="text" inputmode="text" autocomplete="off" spellcheck="false" maxlength="7" pattern="#[0-9a-fA-F]{6}" placeholder="#000000" value="#000000" aria-describedby="themeColorMessage"></div></div>
-        <div class="theme-field"><label for="themeSurface">Panel surface</label><div class="theme-color-input"><span class="theme-color-chip" id="themeSurfaceChip" aria-hidden="true"></span><input id="themeSurface" type="text" inputmode="text" autocomplete="off" spellcheck="false" maxlength="7" pattern="#[0-9a-fA-F]{6}" placeholder="#080808" value="#080808" aria-describedby="themeColorMessage"></div></div>
-        <div class="theme-field"><label for="themeDensity">Interface spacing</label><select id="themeDensity"><option value="compact">Compact</option><option value="comfortable">Comfortable</option><option value="spacious">Spacious</option></select></div>
+        <div class="theme-field"><label for="themeAccent">Custom accent</label><div class="theme-color-input"><input class="theme-color-picker" id="themeAccentPicker" type="color" value="#557c66" aria-label="Pick custom accent color"><input id="themeAccent" type="text" inputmode="text" autocomplete="off" spellcheck="false" maxlength="7" pattern="#[0-9a-fA-F]{6}" placeholder="#557C66" value="#557c66" aria-describedby="themeColorMessage"></div></div>
+        <div class="theme-field"><label for="themeBackground">Background</label><div class="theme-color-input"><input class="theme-color-picker" id="themeBackgroundPicker" type="color" value="#000000" aria-label="Pick background color"><input id="themeBackground" type="text" inputmode="text" autocomplete="off" spellcheck="false" maxlength="7" pattern="#[0-9a-fA-F]{6}" placeholder="#000000" value="#000000" aria-describedby="themeColorMessage"></div></div>
+        <div class="theme-field"><label for="themeSurface">Panels</label><div class="theme-color-input"><input class="theme-color-picker" id="themeSurfacePicker" type="color" value="#080808" aria-label="Pick panel color"><input id="themeSurface" type="text" inputmode="text" autocomplete="off" spellcheck="false" maxlength="7" pattern="#[0-9a-fA-F]{6}" placeholder="#080808" value="#080808" aria-describedby="themeColorMessage"></div></div>
+      <div class="theme-field"><label for="themeDensity">Spacing</label><select id="themeDensity"><option value="compact">Compact</option><option value="comfortable">Comfortable</option><option value="spacious">Spacious</option></select></div>
       </div>
       <p class="theme-color-message" id="themeColorMessage" role="status" aria-live="polite">Use a six-digit hex color, such as #557C66.</p>
     </div>
-    <div class="theme-actions"><button class="theme-reset" type="button" onclick="resetThemeDraft()">Reset to default</button><div class="right"><button class="btn" type="button" onclick="closeThemeSettings()">Cancel</button><button class="btn pri theme-save" type="button" onclick="saveThemeSettings()">Save workspace</button></div></div>
+    <div class="theme-actions"><button class="theme-reset" type="button" onclick="resetThemeDraft()">Reset defaults</button><div class="right"><button class="btn" type="button" onclick="closeThemeSettings()">Cancel</button><button class="btn pri theme-save" type="button" onclick="saveThemeSettings()">Save changes</button></div></div>
   </section>
 </div>
 
