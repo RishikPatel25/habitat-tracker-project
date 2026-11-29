@@ -30,3 +30,16 @@ test('development server only exposes its two public config keys and blocks dire
   assert.doesNotMatch(server, /process\.env\.SUPABASE_SERVICE_ROLE_KEY/);
   assert.match(server, /part === '\.env' \|\| part\.startsWith\('\.env\.'\)/);
 });
+
+test('tracker startup never deletes data in response to clear or reset URL parameters', async () => {
+  const main = await readFile(new URL('../src/main.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(main, /searchParams\.has\(['"](?:clear|reset)['"]\)/);
+});
+
+test('habit actions and note deletion do not interpolate imported IDs into inline JavaScript', async () => {
+  const main = await readFile(new URL('../src/main.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(main, /onclick="[^\n]*\$\{h\.id\}/);
+  assert.doesNotMatch(main, /onclick="deleteNote\('\$\{x\.id\}'\)"/);
+  assert.match(main, /data-habit-action=/);
+  assert.match(main, /data-note-delete=/);
+});
