@@ -74,9 +74,37 @@ test('expired sessions refresh and logout always clears persisted credentials', 
   assert.equal(calls.length, 2);
 });
 
+test('temporary refresh network failures preserve the valid local session for retry', async () => {
+  const storage = new MemoryStorage(), saved = { access_token: 'old', refresh_token: 'refresh-me', expires_at: 1, user: { id: 'u' } };
+  storage.setItem('ht_cloud_session', JSON.stringify(saved));
+  const client = createSupabaseClient({ supabaseUrl: 'https://unit.supabase.co', anonKey: 'public-anon-key-1234567890', storage, now: () => 1_800_000_000_000, fetchImpl: async () => { throw new TypeError('Network unavailable'); } });
+  await assert.rejects(client.getSession(), /Network unavailable/);
+  assert.deepEqual(JSON.parse(storage.getItem('ht_cloud_session')), saved);
+});
+
+test('provider rejection of a revoked refresh token clears that unusable session', async () => {
+  const storage = new MemoryStorage();
+  storage.setItem('ht_cloud_session', JSON.stringify({ access_token: 'old', refresh_token: 'revoked', expires_at: 1, user: { id: 'u' } }));
+  const client = createSupabaseClient({ supabaseUrl: 'https://unit.supabase.co', anonKey: 'public-anon-key-1234567890', storage, now: () => 1_800_000_000_000, fetchImpl: async () => response({ message: 'Invalid refresh token' }, 400) });
+  await assert.rejects(client.getSession(), /Invalid refresh token/);
+  assert.equal(storage.getItem('ht_cloud_session'), null);
+});
+
+test('cloud tracker rejects imported unsafe habit IDs without accepting the row', async () => {
+  const storage = new MemoryStorage();
+  storage.setItem('ht_cloud_session', JSON.stringify({ access_token: 'a', refresh_token: 'r', expires_at: 2_000_000_000, user: { id: 'mine' } }));
+  const client = createSupabaseClient({ supabaseUrl: 'https://unit.supabase.co', anonKey: 'public-anon-key-1234567890', storage, fetchImpl: async () => response([{ user_id: 'mine', data: { habits: [{ id: 'x\"><img src=x onerror=alert(1)>', title: 'Unsafe' }] } }]) });
+  await assert.rejects(client.getTracker('mine'), /invalid or unsafe habits/);
+});
+
 test('network and provider authentication errors remain actionable messages', async () => {
   const client = createSupabaseClient({ supabaseUrl: 'https://unit.supabase.co', anonKey: 'public-anon-key-1234567890', storage: new MemoryStorage(), fetchImpl: async () => response({ msg: 'Invalid login credentials' }, 400) });
   await assert.rejects(client.signIn('a@example.test', 'password123'), /Invalid login credentials/);
+});
+
+test('PostgREST path errors retain the provider code for endpoint diagnosis', async () => {
+  const client = createSupabaseClient({ supabaseUrl: 'https://unit.supabase.co', anonKey: 'public-anon-key-1234567890', storage: new MemoryStorage(), fetchImpl: async () => response({ code: 'PGRST125', message: 'Invalid path specified in request URL' }, 404) });
+  await assert.rejects(client.signIn('a@example.test', 'password123'), (error) => error.status === 404 && error.code === 'PGRST125' && /PGRST125/.test(error.message));
 });
 
 test('password reset uses provider defaults and recovery links are cleaned from the address bar', async () => {

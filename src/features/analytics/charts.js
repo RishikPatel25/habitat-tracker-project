@@ -101,7 +101,7 @@ export function createCharts({ css, warn }) {
   }
 
   function restyle() {
-    if (!dailyChart || !weeklyChart || !donutChart) return rebuild();
+    if (!dailyChart || !weeklyChart || !donutChart) return false;
     try {
       const Chart = window.Chart, text = css('--text-primary'), muted = css('--text-secondary');
       const surface = css('--surface'), line = css('--chart-grid'), accent = css('--accent'), rgb = css('--rgb');
@@ -118,7 +118,7 @@ export function createCharts({ css, warn }) {
       [dailyChart, weeklyChart, donutChart].forEach((chart) => {
         const tooltip = chart.options.plugins.tooltip;
         if (tooltip) Object.assign(tooltip, { backgroundColor: surface, borderColor: text, titleColor: text, bodyColor: muted });
-        chart.update();
+        chart.update('none');
       });
       return true;
     } catch (error) {

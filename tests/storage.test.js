@@ -57,6 +57,13 @@ test('corrupt browser values are preserved and a warning is reported', () => {
   assert.equal(warnings.length, 1);
 });
 
+test('backup imports reject malformed and executable habit IDs before changing storage', () => {
+  const storage = new MemoryStorage();storage.setItem('ht_habits', JSON.stringify([{ id: 'keep', title: 'Keep' }]));
+  const payload = { format: 'habit-tracker-backup', version: 1, data: { ht_habits: JSON.stringify([{ id: "x');alert(1)//", title: 'Injected' }]) } };
+  assert.throws(() => importLocalData(payload, storage, { allowReplace: true }), /invalid or unsafe habit/);
+  assert.deepEqual(JSON.parse(storage.getItem('ht_habits')), [{ id: 'keep', title: 'Keep' }]);
+});
+
 test('structurally invalid values can be backed up without overwriting an earlier recovery copy', () => {
   const storage = new MemoryStorage();
   storage.setItem('ht_habits', '[{"id":"bad","title":"Walk","startDate":"not-a-date"}]');

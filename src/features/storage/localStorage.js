@@ -59,6 +59,9 @@ export function earliestCheckedDate(id, checksData) {
 }
 
 const DATA_KEYS = ['ht_habits', 'ht_archived', 'ht_goals', 'ht_checks', 'ht_mood', 'ht_sleep', 'ht_notes', 'ht_theme', 'ht_theme_settings', 'ht_focus_mode', 'ht_schema_version'];
+const SAFE_RECORD_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+export function isSafeRecordId(id) { return typeof id === 'string' && SAFE_RECORD_ID.test(id); }
 
 export function exportLocalData(storage = localStorage) {
   const data = Object.fromEntries(DATA_KEYS.map((key) => [key, storage.getItem(key)]).filter(([, value]) => value !== null));
@@ -82,6 +85,15 @@ export function validateImport(payload) {
       ht_schema_version: (item) => Number.isInteger(item) && item >= 1,
     }[key];
     if (expected && !expected(value)) throw new Error(`The backup value for ${key} has the wrong format.`);
+    if (key === 'ht_habits' || key === 'ht_archived') {
+      const ids = new Set();
+      for (const record of value) {
+        if (!isPlainObject(record) || !isSafeRecordId(record.id) || typeof record.title !== 'string' || !record.title.trim() || ids.has(record.id)) {
+          throw new Error(`The backup value for ${key} contains an invalid or unsafe habit.`);
+        }
+        ids.add(record.id);
+      }
+    }
     if (['ht_checks', 'ht_mood', 'ht_sleep'].includes(key)
       && Object.values(value).some((month) => !isPlainObject(month))) {
       throw new Error(`The backup value for ${key} has invalid month data.`);

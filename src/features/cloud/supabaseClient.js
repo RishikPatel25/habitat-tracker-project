@@ -1,3 +1,5 @@
+import { isSafeRecordId } from '../storage/localStorage.js';
+
 const SESSION_KEY = 'ht_cloud_session';
 
 function readSession(storage) {
@@ -6,7 +8,10 @@ function readSession(storage) {
 }
 
 function authError(payload, status) {
-  const message = payload?.msg || payload?.error_description || payload?.message || payload?.error || `Cloud request failed (${status}).`;
+  let message = payload?.msg || payload?.error_description || payload?.message || payload?.error || `Cloud request failed (${status}).`;
+  if (/invalid path specified in request url/i.test(String(message))) {
+    message = `Supabase rejected the request path (${payload?.code || `HTTP ${status}`}). Check the failed request endpoint and Supabase API configuration.`;
+  }
   const error = new Error(String(message));error.status=status;error.code=payload?.code;return error;
 }
 
@@ -18,8 +23,15 @@ export async function loadCloudConfig(fetchImpl = fetch) {
     if (config?.reason === 'private-key-rejected') throw new Error('A Supabase service-role key was blocked from browser access. Set SUPABASE_ANON_KEY to the project publishable/anon key instead.');
     return { configured: false };
   }
-  const url = String(config.supabaseUrl || '').replace(/\/$/, ''), anonKey = String(config.anonKey || '');
-  if (!/^https:\/\//i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(url)) throw new Error('SUPABASE_URL must use HTTPS (HTTP is allowed only for local development).');
+  const configuredUrl = String(config.supabaseUrl || '').trim();
+  let parsedUrl;
+  try { parsedUrl = new URL(configuredUrl); } catch { throw new Error('SUPABASE_URL is not a valid URL. Use the Project URL from Supabase settings.'); }
+  const localHttp = parsedUrl.protocol === 'http:' && (parsedUrl.hostname === 'localhost' || parsedUrl.hostname === '127.0.0.1');
+  if (parsedUrl.protocol !== 'https:' && !localHttp) throw new Error('SUPABASE_URL must use HTTPS (HTTP is allowed only for local development).');
+  if (parsedUrl.username || parsedUrl.password || parsedUrl.search || parsedUrl.hash || (parsedUrl.pathname !== '/' && parsedUrl.pathname !== '')) {
+    throw new Error('SUPABASE_URL must be the project base URL with no extra path, query, or fragment. Copy the Project URL from Supabase settings (for example, https://your-project.supabase.co).');
+  }
+  const url = parsedUrl.origin, anonKey = String(config.anonKey || '');
   if (!anonKey || anonKey.length < 20) throw new Error('SUPABASE_ANON_KEY is missing or invalid.');
   if (/^sb_secret_/i.test(anonKey)) throw new Error('A Supabase service-role key cannot be used in the browser. Use the publishable/anon key.');
   return { configured: true, supabaseUrl: url, anonKey };
@@ -58,7 +70,7 @@ export function createSupabaseClient({ supabaseUrl, anonKey, storage = localStor
     if (!session?.refresh_token) return null;
     if (!refreshPromise) refreshPromise = request('/auth/v1/token?grant_type=refresh_token', { method: 'POST', body: { refresh_token: session.refresh_token } })
       .then((result) => setSession(result, session?.type || 'authenticated'))
-      .catch((error) => { saveSession(null); throw error; })
+      .catch((error) => { if (Number.isInteger(error?.status) && error.status < 500 && error.status !== 408 && error.status !== 429) saveSession(null); throw error; })
       .finally(() => { refreshPromise = null; });
     return refreshPromise;
   }
@@ -124,7 +136,14 @@ export function createSupabaseClient({ supabaseUrl, anonKey, storage = localStor
       if (!session?.user?.id || userId !== session.user.id) throw new Error('The requested tracker does not match the signed-in account.');
       const rows = await authenticatedRequest(`/rest/v1/user_tracker_documents?user_id=eq.${encodeURIComponent(session.user.id)}&select=user_id,data,revision,updated_at`);
       if (!Array.isArray(rows)) throw new Error('The cloud returned an invalid tracker response.');
-      return rows.length ? rows[0] : null;
+      if (!rows.length) return null;
+      const row = rows[0], data = row?.data;
+      for (const key of ['habits', 'archivedHabits']) {
+        if (data?.[key] !== undefined && (!Array.isArray(data[key]) || data[key].some((habit) => !habit || !isSafeRecordId(habit.id) || typeof habit.title !== 'string' || !habit.title.trim()))) {
+          throw new Error(`The cloud tracker contains an invalid or unsafe ${key} record. No tracker data was changed.`);
+        }
+      }
+      return row;
     },
     async saveTracker(userId, data, expectedRevision = 0) {
       if (!session?.user?.id || userId !== session.user.id) throw new Error('The tracker can only be saved to the signed-in account.');

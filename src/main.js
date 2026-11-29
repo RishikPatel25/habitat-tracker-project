@@ -6,12 +6,13 @@ import { createCharts } from './features/analytics/charts.js';
 import { parseHabits, SUGGEST } from './features/habits/habitData.js';
 import { addHabitsToState, editHabitInState, archiveHabitInState, restoreHabitInState, deleteHabitFromState, reorderHabitInState, normalizeHabitName } from './features/habits/management.js';
 
-import { createSafeStorage, isPlainObject, exportLocalData, importLocalData } from './features/storage/localStorage.js';
+import { createSafeStorage, isPlainObject, exportLocalData, importLocalData, isSafeRecordId } from './features/storage/localStorage.js';
 
 import { renderWellbeing } from './features/tracking/wellbeing.js';
 import { persistCompletion, completionValueForInteraction, migrateFutureCompletions } from './features/tracking/completions.js';
 import { buildImagePdfBlob, buildMonthlyCsv, makePrintReadyHtml, renderMonthlyReportCanvas } from './features/exports/monthlyExports.js';
 import { createSupabaseClient, loadCloudConfig } from './features/cloud/supabaseClient.js';
+import { signInAndActivate } from './features/cloud/accountFlow.js';
 import { cacheTrackerSnapshot, mergeTrackerSnapshots, normalizeTrackerSnapshot, preserveTrackerSnapshot, readAccountCache, readTrackerSnapshot, trackerSnapshotHasData, writeTrackerSnapshot } from './features/cloud/trackerSync.js';
 import { deleteGoal as removeGoal, goalProgress, saveGoal, setGoalActive, setGoalCompleted } from './features/goals/goalData.js';
 import { selectSmartInsight } from './features/analytics/smartInsights.js';
@@ -24,7 +25,7 @@ import { THEME_DEFAULT, THEME_PALETTES, THEME_SWATCHES, validHex, normalizeTheme
 
 
 
-let charts=null;
+let charts=null,themeRestyleFrame=0;
 let cloudClient=null,cloudUser=null,cloudReady=false,cloudHydrating=false,cloudSaveTimer=null,cloudSaveChain=Promise.resolve(),cloudRevision=0,cloudGeneration=0,accountMode='signin',recoveryMode=false;
 
 const $=id=>document.getElementById(id);
@@ -40,9 +41,9 @@ function applyTheme(t){const root=document.documentElement,p=paletteFor(t),fg=ac
   const vars={'--bg':p.background,'--surf':p.surface,'--surface':p.surface,'--surface-secondary':`color-mix(in srgb, ${p.surface} 88%, ${p.text})`,'--tx':p.text,'--text-primary':p.text,'--mut':p.muted,'--text-secondary':p.muted,'--body-text':p.bodyText,'--body-muted':p.bodyMuted,'--line':p.border,'--border':p.border,'--chart-grid':p.border,'--accent':t.accent,'--accent-foreground':fg,'--rgb':rgb,'--inv':fg,'--glow':t.accent,'--success':t.preset==='sage'?'#557c66':'#4d9b75','--cell':`color-mix(in srgb, ${p.text} 5%, transparent)`,'--gl-top':t.appearance==='light'?'rgba(255,255,255,.4)':'rgba(255,255,255,.35)','--gl-bot':t.appearance==='light'?'rgba(255,255,255,0)':'rgba(0,0,0,.26)'};for(const [k,v]of Object.entries(vars))root.style.setProperty(k,v);
 
   // Styling updates do not change the analytics snapshot or recompute habit values.
-  if(charts){charts.restyle();renderMentalMetrics()}}
+  if(charts){if(themeRestyleFrame)cancelAnimationFrame(themeRestyleFrame);themeRestyleFrame=requestAnimationFrame(()=>{themeRestyleFrame=0;charts?.restyle()})}}
 
-function syncThemeControls(t){$('themePreset').value=t.preset;$('themeAppearance').value=t.appearance;$('themeAccent').value=t.accent;$('themeBackground').value=t.background;$('themeSurface').value=t.surface;$('themeDensity').value=t.density;document.querySelectorAll('.swatch').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.color.toLowerCase()===t.accent.toLowerCase())))}
+function syncThemeControls(t){$('themePreset').value=t.preset;$('themeAppearance').value=t.appearance;$('themeAccent').value=t.accent;$('themeBackground').value=t.background;$('themeSurface').value=t.surface;$('themeDensity').value=t.density;$('themeAccentChip').style.backgroundColor=t.accent;$('themeBackgroundChip').style.backgroundColor=t.background;$('themeSurfaceChip').style.backgroundColor=t.surface;$('themeColorMessage').textContent='Use a six-digit hex color, such as #557C66.';for(const id of ['themeAccent','themeBackground','themeSurface'])$(id).setAttribute('aria-invalid','false');document.querySelectorAll('.swatch').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.color.toLowerCase()===t.accent.toLowerCase())));const preset=$('themePreset').selectedOptions[0]?.textContent||'Custom';$('themePreviewVariant').textContent=`${preset} · ${t.appearance==='dark'?'Dark':'Light'} mode`}
 
 function paintThemeDraft(){applyTheme(trackerState.themeDraft);syncThemeControls(trackerState.themeDraft)}
 
@@ -50,11 +51,13 @@ function chooseThemePreset(preset){if(!THEME_PALETTES[preset])return;trackerStat
 
 function chooseAppearance(appearance){if(!['light','dark'].includes(appearance))return;trackerState.themeDraft.appearance=appearance;const p=THEME_PALETTES[trackerState.themeDraft.preset][appearance];trackerState.themeDraft.background=p[0];trackerState.themeDraft.surface=p[1];paintThemeDraft()}
 
-function setAccentColor(color){if(!validHex(color))return;trackerState.themeDraft.accent=color;applyTheme(trackerState.themeDraft);document.querySelectorAll('.swatch').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.color.toLowerCase()===color.toLowerCase())))}
+function updateThemeColor(field,color){if(!trackerState.themeDraft)return;const input=$(`theme${field[0].toUpperCase()}${field.slice(1)}`),value=String(color).trim(),isValid=validHex(value);input.setAttribute('aria-invalid',String(!isValid));if(!isValid){$('themeColorMessage').textContent='Enter a valid six-digit hex color, for example #557C66.';return}const normalized=value.toLowerCase();trackerState.themeDraft[field]=normalized;$('themeColorMessage').textContent='Use a six-digit hex color, such as #557C66.';$(`theme${field[0].toUpperCase()}${field.slice(1)}Chip`).style.backgroundColor=normalized;if(field==='accent')document.querySelectorAll('.swatch').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.color.toLowerCase()===normalized)));applyTheme(trackerState.themeDraft)}
+
+function setAccentColor(color){updateThemeColor('accent',color)}
 
 function initThemeControls(){THEME_SWATCHES.forEach(color=>{const b=document.createElement('button');b.type='button';b.className='swatch';b.dataset.color=color;b.style.backgroundColor=color;b.title=`Accent ${color}`;b.setAttribute('aria-label',`Use accent color ${color}`);b.setAttribute('aria-pressed','false');b.onclick=()=>setAccentColor(color);$('themeSwatches').appendChild(b)});
 
-  $('themePreset').onchange=e=>chooseThemePreset(e.target.value);$('themeAppearance').onchange=e=>chooseAppearance(e.target.value);$('themeAccent').oninput=e=>setAccentColor(e.target.value);$('themeBackground').oninput=e=>{trackerState.themeDraft.background=e.target.value;applyTheme(trackerState.themeDraft)};$('themeSurface').oninput=e=>{trackerState.themeDraft.surface=e.target.value;applyTheme(trackerState.themeDraft)};$('themeDensity').onchange=e=>{trackerState.themeDraft.density=e.target.value;applyTheme(trackerState.themeDraft)};
+  $('themePreset').onchange=e=>chooseThemePreset(e.target.value);$('themeAppearance').onchange=e=>chooseAppearance(e.target.value);$('themeAccent').oninput=e=>setAccentColor(e.target.value);$('themeBackground').oninput=e=>updateThemeColor('background',e.target.value);$('themeSurface').oninput=e=>updateThemeColor('surface',e.target.value);$('themeDensity').onchange=e=>{trackerState.themeDraft.density=e.target.value;applyTheme(trackerState.themeDraft)};
 
 }
 
@@ -62,7 +65,7 @@ function openThemeSettings(){trackerState.themeReturnFocus=document.activeElemen
 
 function closeThemeSettings(){const m=$('themeModal');if(!m.classList.contains('open'))return;m.classList.remove('open');m.setAttribute('aria-hidden','true');$('customizeThemeBtn').setAttribute('aria-expanded','false');trackerState.themeDraft=null;applyTheme(trackerState.themeSettings);(trackerState.themeReturnFocus||$('customizeThemeBtn')).focus()}
 
-function saveThemeSettings(){const next=normalizeTheme(trackerState.themeDraft);if(!write('ht_theme_settings',next))return;trackerState.themeSettings=next;write('ht_theme',next.appearance);closeThemeSettings()}
+function saveThemeSettings(){const colorInputs=['themeAccent','themeBackground','themeSurface'].map($),invalid=colorInputs.find(input=>!validHex(input.value.trim()));if(invalid){invalid.setAttribute('aria-invalid','true');$('themeColorMessage').textContent='Fix the highlighted color. Use a six-digit hex value such as #557C66.';invalid.focus();return}const next=normalizeTheme(trackerState.themeDraft);if(!write('ht_theme_settings',next))return;trackerState.themeSettings=next;write('ht_theme',next.appearance);closeThemeSettings()}
 
 function resetThemeDraft(){trackerState.themeDraft={...THEME_DEFAULT};paintThemeDraft()}
 
@@ -183,8 +186,9 @@ async function submitAccountForm(event){
       if(!created.session){accountStatus('Check your email for the verification link, then return here to sign in.');return}
       await activateCloudAccount(created.session);accountMode='signin';$('accountModeToggle').textContent='Create account';closeAccountDialog();return;
     }
-    await activateCloudAccount(await cloudClient.signIn(email,password));closeAccountDialog();
-  }catch(error){if(cloudUser&&!cloudReady){cloudUser=null;try{await cloudClient.signOut()}catch{}}accountStatus(error.message||'Account request failed. Check your connection and try again.')}finally{button.disabled=false;updateAccountUi($('accountStatus').textContent)}
+    await signInAndActivate(cloudClient,email,password,activateCloudAccount);
+    closeAccountDialog();
+  }catch(error){const message=error.phase==='tracker-load'?`Signed in, but the cloud tracker could not be loaded: ${error.message||'Check your connection and retry.'}`:error.phase==='authentication'?`Sign-in failed: ${error.message||'Check your email and password.'}`:error.message||'Account request failed. Check your connection and try again.';accountStatus(message);if(error.phase==='tracker-load')setCloudIndicator('Cloud tracker needs attention')}finally{button.disabled=false;updateAccountUi($('accountStatus').textContent)}
 }
 
 async function sendPasswordReset(){if(!cloudClient){accountStatus('Set up Supabase before requesting a password reset.');return}try{await cloudClient.requestPasswordReset($('accountEmail').value.trim());accountStatus('If the account exists, a password reset link will arrive by email.')}catch(error){accountStatus(error.message)}}
@@ -205,7 +209,7 @@ function loadSavedData(){
   else{
     const seenHabitIds=new Set();
     const validHabits=rawHabits.filter(x=>{
-      if(!validObject(x)||typeof x.id!=='string'||!x.id.trim()||typeof x.title!=='string'||!x.title.trim()||seenHabitIds.has(x.id))return false;
+      if(!validObject(x)||!isSafeRecordId(x.id)||typeof x.title!=='string'||!x.title.trim()||seenHabitIds.has(x.id))return false;
       seenHabitIds.add(x.id);return true;
     });
     const malformedFields=validHabits.some(x=>(x.startDate&&!isValidLocalDate(x.startDate))||(x.scheduleStartDate&&!isValidLocalDate(x.scheduleStartDate))||(Array.isArray(x.schedule)&&x.schedule.some(day=>!Number.isInteger(day)||day<0||day>6))||(x.scheduleHistory&&!Array.isArray(x.scheduleHistory))||(x.backfilledDates&&!Array.isArray(x.backfilledDates))||(Array.isArray(x.backfilledDates)&&x.backfilledDates.some(date=>!isValidLocalDate(date))));
@@ -214,7 +218,7 @@ function loadSavedData(){
   }
   const rawArchived=read('ht_archived',[]);
   if(!Array.isArray(rawArchived)){preserveRaw('ht_archived');storageWarning('Archived habit data is invalid. A recovery copy was kept.');trackerState.archivedHabits=[]}
-  else{trackerState.archivedHabits=rawArchived.filter(x=>validObject(x)&&x.id&&typeof x.title==='string');if(trackerState.archivedHabits.length!==rawArchived.length)preserveRaw('ht_archived')}
+  else{trackerState.archivedHabits=rawArchived.filter(x=>validObject(x)&&isSafeRecordId(x.id)&&typeof x.title==='string'&&x.title.trim());if(trackerState.archivedHabits.length!==rawArchived.length){preserveRaw('ht_archived');storageWarning('Some archived habits had invalid IDs or fields. A recovery copy was kept before invalid records were skipped.')}}
   const rawGoals=read('ht_goals',[]);
   if(!Array.isArray(rawGoals)){preserveRaw('ht_goals');storageWarning('Saved goals are invalid. A recovery copy was kept.');trackerState.goals=[]}
   else{trackerState.goals=rawGoals.filter(goal=>validObject(goal)&&typeof goal.id==='string'&&typeof goal.title==='string'&&goal.title.trim()&&isValidLocalDate(goal.targetDate)&&['habit','manual'].includes(goal.type)&&Number.isInteger(Number(goal.targetCount))&&Number(goal.targetCount)>0);if(trackerState.goals.length!==rawGoals.length)preserveRaw('ht_goals')}
@@ -345,7 +349,7 @@ function renderTableBody(){
 
     const tr=document.createElement('tr');
 
-    tr.innerHTML=`<td class="nm"><div class="hn"><span><em>${esc(h.emoji)}</em>&nbsp; ${esc(h.title)}</span><details class="habit-actions"><summary aria-label="Options for ${esc(h.title)}" title="Habit options">···</summary><div class="habit-action-menu" role="group" aria-label="Options for ${esc(h.title)}"><button type="button" ${trackerState.habits.indexOf(h)===0?'disabled':''} onclick="reorderHabit('${h.id}',-1)">Move up</button><button type="button" ${trackerState.habits.indexOf(h)===trackerState.habits.length-1?'disabled':''} onclick="reorderHabit('${h.id}',1)">Move down</button><button type="button" onclick="editHabit('${h.id}')">Edit habit</button><button type="button" onclick="archiveHabit('${h.id}')">Archive habit</button><button type="button" class="danger" onclick="deleteHabit('${h.id}')">Delete habit</button></div></details></div></td>`;
+    tr.innerHTML=`<td class="nm"><div class="hn"><span><em>${esc(h.emoji)}</em>&nbsp; ${esc(h.title)}</span><details class="habit-actions"><summary aria-label="Options for ${esc(h.title)}" title="Habit options">···</summary><div class="habit-action-menu" role="group" aria-label="Options for ${esc(h.title)}"><button type="button" data-habit-action="up" data-habit-id="${esc(h.id)}" ${trackerState.habits.indexOf(h)===0?'disabled':''}>Move up</button><button type="button" data-habit-action="down" data-habit-id="${esc(h.id)}" ${trackerState.habits.indexOf(h)===trackerState.habits.length-1?'disabled':''}>Move down</button><button type="button" data-habit-action="edit" data-habit-id="${esc(h.id)}">Edit habit</button><button type="button" data-habit-action="archive" data-habit-id="${esc(h.id)}">Archive habit</button><button type="button" class="danger" data-habit-action="delete" data-habit-id="${esc(h.id)}">Delete habit</button></div></details></div></td>`;
 
     for(let d=1;d<=31;d++){
 
@@ -369,7 +373,7 @@ function renderTableBody(){
 
     }
 
-    tr.insertAdjacentHTML('beforeend',`<td class="wk dn" id="d_${h.id}"></td><td class="rt" id="r_${h.id}"></td>`);
+    tr.insertAdjacentHTML('beforeend',`<td class="wk dn" data-habit-summary="done" data-habit-id="${esc(h.id)}"></td><td class="rt" data-habit-summary="rate" data-habit-id="${esc(h.id)}"></td>`);
 
     tb.appendChild(tr);
 
@@ -469,10 +473,13 @@ function recalculateStatsAndCharts(){
 }
 
 function renderAnalysisTable(st){
-
+  const summaries=new Map();
+  for(const cell of $('habitsTableBody').querySelectorAll('[data-habit-summary]')){
+    const entry=summaries.get(cell.dataset.habitId)||{};entry[cell.dataset.habitSummary]=cell;summaries.set(cell.dataset.habitId,entry);
+  }
   st.forEach(x=>{
 
-    const d=$('d_'+x.id),r=$('r_'+x.id);if(!d)return;
+    const {done:d,rate:r}=summaries.get(x.id)||{};if(!d||!r)return;
 
     d.innerHTML=`<b>${x.actual}</b>/${x.goal}<span class="sub" title="Current streak ${x.currentStreak} days; best ${x.bestStreak} days"> · ${x.currentStreak}d</span>`;
     d.title=`${x.actual} completed out of ${x.goal} eligible scheduled day${x.goal===1?'':'s'} through today. Dates before tracking start are excluded unless individually backfilled.`;
@@ -557,6 +564,8 @@ function deleteHabit(id){const h=trackerState.habits.find(x=>x.id===id);if(!h||!
 
 function reorderHabit(id,delta){const previous=cloneRecords(trackerState.habits);if(!reorderHabitInState(trackerState,id,delta))return;if(!saveHabits()){trackerState.habits=previous;return}updateCalendar()}
 
+function handleHabitAction(event){const button=event.target.closest('[data-habit-action]');if(!button)return;const {habitAction:action,habitId:id}=button.dataset;if(!isSafeRecordId(id))return;if(action==='up')reorderHabit(id,-1);else if(action==='down')reorderHabit(id,1);else if(action==='edit')editHabit(id);else if(action==='archive')archiveHabit(id);else if(action==='delete')deleteHabit(id)}
+
 function toggleTheme(){
 
   const appearance=trackerState.themeSettings.appearance==='dark'?'light':'dark',p=THEME_PALETTES[trackerState.themeSettings.preset][appearance],next={...trackerState.themeSettings,appearance,background:p[0],surface:p[1]};if(!write('ht_theme_settings',next))return;trackerState.themeSettings=next;applyTheme(next);write('ht_theme',appearance);if(trackerState.themeDraft){trackerState.themeDraft={...next};syncThemeControls(trackerState.themeDraft)}
@@ -579,7 +588,7 @@ function renderNotes(){
 
   $('noteCount').textContent=n?'('+n+')':'';
 
-  $('noteList').innerHTML=n?trackerState.notes.map(x=>`<li><div class="nt">${esc(x.text)}<small>${esc(x.date)}</small></div><button onclick="deleteNote('${x.id}')" aria-label="Delete note" title="Delete">&times;</button></li>`).join(''):'<li class="npempty">No notes yet. Jot down a small task above.</li>';
+  $('noteList').innerHTML=n?trackerState.notes.map(x=>`<li><div class="nt">${esc(x.text)}<small>${esc(x.date)}</small></div><button data-note-delete="${esc(x.id)}" aria-label="Delete note" title="Delete">&times;</button></li>`).join(''):'<li class="npempty">No notes yet. Jot down a small task above.</li>';
 
 }
 
@@ -624,6 +633,8 @@ document.addEventListener('keydown',e=>{
 
 trackerState.notes=read('ht_notes',[]);renderNotes();
 $('accountForm').addEventListener('submit',submitAccountForm);
+$('habitsTableBody').addEventListener('click',handleHabitAction);
+$('noteList').addEventListener('click',event=>{const button=event.target.closest('[data-note-delete]');if(button)deleteNote(button.dataset.noteDelete)});
 $('goalType').addEventListener('change',toggleGoalFields);
 $('goalForm').addEventListener('submit',submitGoal);
 $('goalList').addEventListener('click',handleGoalListAction);
@@ -647,19 +658,13 @@ function clearAllData(){
 }
 
 async function initialize(){
-  const searchParams = new URLSearchParams(location.search);
-  if(searchParams.has("clear") || searchParams.has("reset")){
-    const keys=["ht_habits","ht_checks","ht_mood","ht_sleep","ht_goals","ht_notes","ht_archived"];
-    keys.forEach(k=>localStorage.removeItem(k));
-    try{history.replaceState({}, "", location.pathname)}catch{}
-  }
   try{
     await configureCloud();
     loadSavedData();
     if(cloudClient){
       const recovered=cloudClient.session?.type==='recovery';recoveryMode=recovered;
       try{const session=await cloudClient.getSession();if(session)await activateCloudAccount(session,{startup:true});}
-      catch(error){cloudReady=false;cloudUser=null;try{await cloudClient.signOut()}catch{}updateAccountUi(`Could not load cloud data: ${error.message}. Your local browser data is still available; retry sign-in when the connection is ready.`)}
+      catch(error){cloudReady=false;cloudUser=cloudClient.session?.user||cloudUser;updateAccountUi(cloudUser?`Signed in, but cloud data could not be loaded: ${error.message}. Your local browser data is still available; retry when the connection is ready.`:`Could not load cloud data: ${error.message}. Your local browser data is still available; retry sign-in when the connection is ready.`)}
     }
     charts=createCharts({css,warn:storageWarning});charts.rebuild();populateDateSelectors();updateCalendar();
   }catch(error){storageWarning(`Startup could not finish: ${error.message}`);try{loadSavedData();charts=createCharts({css,warn:storageWarning});charts.rebuild();populateDateSelectors();updateCalendar()}catch{}}
