@@ -427,8 +427,8 @@ html[data-density=spacious]{--density-row:37px;--density-gap:16px}
 .theme-field input[type=text][aria-invalid=true]{border-color:#e48b88;box-shadow:0 0 0 2px rgba(220,92,88,.12)}
 .theme-color-input{display:flex;align-items:center;gap:9px;min-height:40px;padding:4px 9px;border:1px solid #343b47;border-radius:8px;background:#090c12;transition:border-color .16s,box-shadow .16s}
 .theme-color-input:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
-.theme-color-input input[type=text]{min-width:0;min-height:29px;padding:3px 2px;border:0;background:transparent;box-shadow:none!important;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.03em}
-.theme-color-picker{width:30px;height:30px;flex:none;padding:2px;border:1px solid #434b59;border-radius:7px;background:#090c12;cursor:pointer;transition:border-color .16s,box-shadow .16s}
+.theme-modal .theme-color-input input[type=text]{width:auto;flex:1;min-width:0;min-height:29px;margin:0;padding:3px 2px;border:0;background:transparent;box-shadow:none!important;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.03em}
+.theme-modal .theme-color-input input[type=color]{width:30px;height:30px;flex:0 0 30px;margin:0;padding:2px;border:1px solid #434b59;border-radius:7px;background:#090c12;cursor:pointer;transition:border-color .16s,box-shadow .16s}
 .theme-color-picker::-webkit-color-swatch-wrapper{padding:1px}
 .theme-color-picker::-webkit-color-swatch{border:0;border-radius:4px}
 .theme-color-picker::-moz-color-swatch{border:0;border-radius:4px}
