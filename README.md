@@ -26,7 +26,7 @@ The app remains local-only until Supabase is configured. Authentication and sync
 
 1. Create a Supabase project and copy `.env.example` to `.env.local`.
 2. Set `SUPABASE_URL` and the project publishable/anon key in `.env.local`. The server exposes only these names at `/runtime-config.json` and blocks direct requests for `.env*` files.
-3. In the Supabase SQL editor, run [`db/migrations/0001_user_tracker_documents.sql`](db/migrations/0001_user_tracker_documents.sql). It creates one JSONB tracker document per user, enables and forces RLS, and scopes select/insert/update/delete to `auth.uid() = user_id`.
+3. In the Supabase SQL editor, apply the migrations in order: [`0001_user_tracker_documents.sql`](db/migrations/0001_user_tracker_documents.sql), then [`0002_secure_user_tracker_writes.sql`](db/migrations/0002_secure_user_tracker_writes.sql). The second migration preserves authenticated reads, removes direct table writes, and routes saves through the revision-checked RPC. Verify the deployed policies and grants in a disposable Supabase project before enabling production accounts.
 4. In Supabase Authentication settings, enable email/password, set the site URL and allowed redirect URL to the app origin (for example `http://127.0.0.1:4173/`), and configure email delivery for verification and password resets.
 5. Restart `npm start`, open the printed URL, choose the profile button in the header, then sign up or sign in.
 

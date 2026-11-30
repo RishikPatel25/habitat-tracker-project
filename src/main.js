@@ -14,6 +14,7 @@ import { buildImagePdfBlob, buildMonthlyCsv, makePrintReadyHtml, renderMonthlyRe
 import { createSupabaseClient, loadCloudConfig } from './features/cloud/supabaseClient.js';
 import { signInAndActivate } from './features/cloud/accountFlow.js';
 import { cacheTrackerSnapshot, mergeTrackerSnapshots, normalizeTrackerSnapshot, preserveTrackerSnapshot, readAccountCache, readTrackerSnapshot, trackerSnapshotHasData, writeTrackerSnapshot } from './features/cloud/trackerSync.js';
+import { saveTrackerWithConflictRecovery } from './features/cloud/trackerWrite.js';
 import { deleteGoal as removeGoal, goalProgress, saveGoal, setGoalActive, setGoalCompleted } from './features/goals/goalData.js';
 import { selectSmartInsight } from './features/analytics/smartInsights.js';
 
@@ -126,13 +127,9 @@ function queueCloudSave(){
 function stableJson(value){if(Array.isArray(value))return`[${value.map(stableJson).join(',')}]`;if(value&&typeof value==='object')return`{${Object.keys(value).sort().map(key=>`${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;return JSON.stringify(value)}
 function savedRevision(result,fallback){const row=Array.isArray(result)?result[0]:null;return Number.isSafeInteger(Number(row?.revision))?Number(row.revision):fallback+1}
 async function saveCloudSnapshot(userId,snapshot){
-  try{const result=await cloudClient.saveTracker(userId,snapshot,cloudRevision);cloudRevision=savedRevision(result,cloudRevision);return}
-  catch(error){
-    if(!/revision conflict/i.test(error.message)&&error.code!=='40001'&&error.status!==409)throw error;
-    const latest=await cloudClient.getTracker(userId);if(!latest)throw error;
-    const merged=mergeTrackerSnapshots(snapshot,latest.data),result=await cloudClient.saveTracker(userId,merged,Number(latest.revision)||0);
-    cloudRevision=savedRevision(result,Number(latest.revision)||0);await applyAccountSnapshot(userId,merged);
-  }
+  const result=await saveTrackerWithConflictRecovery(cloudClient,userId,snapshot,cloudRevision);
+  cloudRevision=result.revision;
+  if(result.merged)await applyAccountSnapshot(userId,result.snapshot);
 }
 async function saveAndVerifyCloud(userId,snapshot,expectedRevision){const result=await cloudClient.saveTracker(userId,snapshot,expectedRevision);cloudRevision=savedRevision(result,expectedRevision);const verified=await cloudClient.getTracker(userId);if(!verified||stableJson(normalizeTrackerSnapshot(verified.data))!==stableJson(normalizeTrackerSnapshot(snapshot)))throw new Error('Cloud verification did not match the records sent. Your browser data is still intact; retry from the account dialog.');cloudRevision=Number(verified.revision)||cloudRevision;return verified}
 

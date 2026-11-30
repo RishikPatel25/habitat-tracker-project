@@ -57,6 +57,28 @@ test('user-scoped REST reads and writes use the authenticated token and reject a
   await assert.rejects(client.saveTracker('other', {}), /only be saved to the signed-in account/);
 });
 
+test('save RPC accepts the full current snapshot shape and rejects malformed known containers before sending', async () => {
+  const storage = new MemoryStorage(), calls = [];
+  storage.setItem('ht_cloud_session', JSON.stringify({ access_token: 'my-user-access', refresh_token: 'r', expires_at: 2_000_000_000, user: { id: 'mine' } }));
+  const client = createSupabaseClient({ supabaseUrl: 'https://unit.supabase.co', anonKey: 'public-anon-key-1234567890', storage, fetchImpl: async (url, options) => { calls.push({ url, options });return response([{ user_id: 'mine', revision: 8 }]); } });
+  const snapshot = {
+    habits: [{ id: 'h1', title: 'Read', schedule: [1, 3] }], archivedHabits: [{ id: 'h2', title: 'Walk' }],
+    goals: [{ id: 'g1', title: 'Finish book' }], notes: [{ id: 'n1', text: 'Remember' }],
+    checksData: { '2026-10': { h1: { 1: true } } }, moodData: { '2026-10': { 1: 4 } }, sleepData: { '2026-10': { 1: 7.5 } },
+    theme: 'dark', themeSettings: { preset: 'obsidian', appearance: 'dark', accent: '#557c66' }, focusMode: false, schemaVersion: 2,
+    futurePreference: { enabled: true },
+  };
+  await client.saveTracker('mine', snapshot, 7);
+  assert.match(calls[0].url, /\/rest\/v1\/rpc\/save_my_tracker_document$/);
+  assert.equal(calls[0].options.headers.Authorization, 'Bearer my-user-access');
+  assert.deepEqual(JSON.parse(calls[0].options.body), { p_data: snapshot, p_expected_revision: 7 });
+  await assert.rejects(client.saveTracker('mine', { ...snapshot, checksData: [] }, 8), /checksData must be an object/);
+  await assert.rejects(client.saveTracker('mine', { ...snapshot, theme: 'neon' }, 8), /theme must be dark or light/);
+  await assert.rejects(client.saveTracker('mine', { ...snapshot, habits: [{ id: 'bad id', title: 'Unsafe' }] }, 8), /invalid or unsafe habit record/);
+  await assert.rejects(client.saveTracker('mine', null, 8), /Tracker data must be a JSON object/);
+  assert.equal(calls.length, 1, 'invalid known field shapes never reach the database RPC');
+});
+
 test('stale tracker revision is exposed for explicit conflict recovery instead of silently overwriting', async () => {
   const storage = new MemoryStorage();
   storage.setItem('ht_cloud_session', JSON.stringify({ access_token: 'a', refresh_token: 'r', expires_at: 2_000_000_000, user: { id: 'mine' } }));

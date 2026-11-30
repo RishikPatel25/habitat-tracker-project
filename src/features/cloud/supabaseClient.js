@@ -1,4 +1,4 @@
-import { isSafeRecordId } from '../storage/localStorage.js';
+import { isPlainObject, isSafeRecordId } from '../storage/localStorage.js';
 
 const SESSION_KEY = 'ht_cloud_session';
 
@@ -13,6 +13,28 @@ function authError(payload, status) {
     message = `Supabase rejected the request path (${payload?.code || `HTTP ${status}`}). Check the failed request endpoint and Supabase API configuration.`;
   }
   const error = new Error(String(message));error.status=status;error.code=payload?.code;return error;
+}
+
+function validateTrackerDocument(data) {
+  if (!isPlainObject(data)) throw new Error('Tracker data must be a JSON object.');
+  for (const key of ['habits', 'archivedHabits', 'goals', 'notes']) {
+    if (Object.hasOwn(data, key) && !Array.isArray(data[key])) throw new Error(`Tracker ${key} must be an array.`);
+  }
+  for (const key of ['habits', 'archivedHabits']) {
+    if (data[key]?.some((habit) => !isPlainObject(habit) || !isSafeRecordId(habit.id) || typeof habit.title !== 'string' || !habit.title.trim())) {
+      throw new Error(`Tracker ${key} contains an invalid or unsafe habit record.`);
+    }
+  }
+  for (const key of ['checksData', 'moodData', 'sleepData']) {
+    if (Object.hasOwn(data, key) && !isPlainObject(data[key])) throw new Error(`Tracker ${key} must be an object.`);
+  }
+  if (Object.hasOwn(data, 'theme') && !['dark', 'light'].includes(data.theme)) throw new Error('Tracker theme must be dark or light.');
+  if (Object.hasOwn(data, 'themeSettings') && data.themeSettings !== null && !isPlainObject(data.themeSettings)) {
+    throw new Error('Tracker theme settings must be an object or null.');
+  }
+  if (Object.hasOwn(data, 'focusMode') && typeof data.focusMode !== 'boolean') throw new Error('Tracker focus mode must be a boolean.');
+  if (Object.hasOwn(data, 'schemaVersion') && typeof data.schemaVersion !== 'number') throw new Error('Tracker schema version must be numeric.');
+  return data;
 }
 
 export async function loadCloudConfig(fetchImpl = fetch) {
@@ -148,6 +170,7 @@ export function createSupabaseClient({ supabaseUrl, anonKey, storage = localStor
     async saveTracker(userId, data, expectedRevision = 0) {
       if (!session?.user?.id || userId !== session.user.id) throw new Error('The tracker can only be saved to the signed-in account.');
       if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new Error('The cloud revision is invalid.');
+      validateTrackerDocument(data);
       return authenticatedRequest('/rest/v1/rpc/save_my_tracker_document', { method: 'POST', body: { p_data: data, p_expected_revision: expectedRevision } });
     },
     consumeRecoveryRedirect(locationObject = globalThis.location, historyObject = globalThis.history) {

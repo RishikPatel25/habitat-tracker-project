@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { accountCacheKey, cacheTrackerSnapshot, mergeTrackerSnapshots, preserveTrackerSnapshot, readAccountCache, readTrackerSnapshot, trackerSnapshotHasData, writeTrackerSnapshot } from '../src/features/cloud/trackerSync.js';
 import { calculateDashboardAnalytics } from '../src/features/analytics/calculations.js';
+import { saveTrackerWithConflictRecovery } from '../src/features/cloud/trackerWrite.js';
 
 class MemoryStorage {
   values = new Map();
@@ -64,4 +65,44 @@ test('migration round-trip preserves the analytics snapshot from source habit re
   const merged = mergeTrackerSnapshots(local, cloud),storage=new MemoryStorage();writeTrackerSnapshot(merged,storage);
   const after=readTrackerSnapshot(storage),run=(snapshot)=>calculateDashboardAnalytics({habits:snapshot.habits,checksData:snapshot.checksData,sleepData:snapshot.sleepData,year:2026,month:9,now:new Date(2026,9,17,12)});
   assert.deepEqual(run(after),run(merged));
+});
+
+test('concurrent saves recover a stale revision by loading, merging, and retrying', async () => {
+  let revision = 1;
+  let document = { habits: [{ id: 'existing', title: 'Existing' }] };
+  const client = {
+    async saveTracker(_userId, data, expectedRevision) {
+      if (expectedRevision !== revision) throw Object.assign(new Error('Tracker revision conflict.'), { code: '40001' });
+      document = structuredClone(data);
+      revision++;
+      return [{ revision }];
+    },
+    async getTracker() { return { data: structuredClone(document), revision }; },
+  };
+  const [first, second] = await Promise.all([
+    saveTrackerWithConflictRecovery(client, 'user-1', { habits: [{ id: 'first', title: 'First' }] }, 1),
+    saveTrackerWithConflictRecovery(client, 'user-1', { habits: [{ id: 'second', title: 'Second' }] }, 1),
+  ]);
+  assert.equal(first.revision, 2);
+  assert.equal(second.revision, 3);
+  assert.deepEqual(document.habits.map((habit) => habit.id).sort(), ['first', 'second']);
+});
+
+test('conflict recovery returns merged data for local application and does not retry unrelated failures', async () => {
+  const calls = [];
+  const client = {
+    async saveTracker(_userId, data, revision) {
+      calls.push({ data, revision });
+      if (calls.length === 1) throw Object.assign(new Error('revision conflict'), { status: 409 });
+      return [{ revision: 6 }];
+    },
+    async getTracker() { return { revision: 5, data: { notes: [{ id: 'cloud-note', text: 'Cloud' }] } }; },
+  };
+  const result = await saveTrackerWithConflictRecovery(client, 'user-1', { notes: [{ id: 'local-note', text: 'Local' }] }, 4);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].revision, 4);
+  assert.equal(calls[1].revision, 5);
+  assert.deepEqual(result.snapshot.notes.map((note) => note.id).sort(), ['cloud-note', 'local-note']);
+  assert.equal(result.merged, true);
+  await assert.rejects(saveTrackerWithConflictRecovery({ saveTracker: async () => { throw new Error('network offline'); } }, 'user-1', {}, 1), /network offline/);
 });
