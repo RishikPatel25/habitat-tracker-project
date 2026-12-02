@@ -548,6 +548,7 @@ html[data-preset=obsidian][data-theme=dark] .calendar-pop{background:rgba(10,12,
 /* Overall summary: one monthly ring and two compact streak cards. */
 .overall-layout{display:grid;grid-template-columns:minmax(150px,.9fr) minmax(0,1.1fr);align-items:center;gap:18px;flex:1;min-height:0}
 .monthly-progress{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;min-width:0}
+.overall-caption{width:100%;max-width:220px;color:var(--mut);font-size:8px;line-height:1.25;text-align:center}
 .glass .ring{width:min(100%,156px);max-width:156px}
 .glass .ring b{font-size:32px;font-weight:300}
 .glass .ring small{font-size:10px;margin-top:5px}

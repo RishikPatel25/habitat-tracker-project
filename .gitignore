@@ -1,6 +1,8 @@
 .env
 .env.*
 !.env.example
+# Keep the dedicated disposable Supabase credentials local.
+.env.test.local
 node_modules/
 npm-debug.log*
 dist/
