@@ -115,9 +115,11 @@ export function createSupabaseClient({ supabaseUrl, anonKey, storage = localStor
       const result = await request('/auth/v1/token?grant_type=password', { method: 'POST', body: { email, password } });
       return setSession(result, 'authenticated');
     },
-    async requestPasswordReset(email) {
+    async requestPasswordReset(email, redirectTo) {
       if (!/^\S+@\S+\.\S+$/.test(email)) throw new Error('Enter a valid email address first.');
-      return request('/auth/v1/recover', { method: 'POST', body: { email } });
+      const recoveryUrl = new URL('/auth/v1/recover', supabaseUrl);
+      if (redirectTo) recoveryUrl.searchParams.set('redirect_to', redirectTo);
+      return request(`${recoveryUrl.pathname}${recoveryUrl.search}`, { method: 'POST', body: { email } });
     },
     async updatePassword(password) {
       if (password.length < 8) throw new Error('Use a password with at least 8 characters.');
@@ -154,10 +156,23 @@ export function createSupabaseClient({ supabaseUrl, anonKey, storage = localStor
       const fragment = new URLSearchParams(String(locationObject?.hash || '').replace(/^#/, ''));
       const accessToken = fragment.get('access_token'), refreshToken = fragment.get('refresh_token');
       const type = fragment.get('type');
-      if (!accessToken || !refreshToken || !['recovery', 'signup', 'magiclink', 'invite', 'email_change'].includes(type)) return false;
+      const recoveryRequested = new URLSearchParams(locationObject?.search || '').get('recovery') === '1';
+      const hasAuthError = fragment.has('error') || fragment.has('error_code') || fragment.has('error_description');
+      const supportedType = ['recovery', 'signup', 'magiclink', 'invite', 'email_change'].includes(type);
+      const cleanUrl = (removeRecoveryMarker = false) => {
+        const query = new URLSearchParams(locationObject?.search || '');
+        if (removeRecoveryMarker) query.delete('recovery');
+        const search = query.toString();
+        historyObject?.replaceState?.(null, '', `${locationObject?.pathname || '/'}${search ? `?${search}` : ''}`);
+      };
+      if (hasAuthError) {
+        cleanUrl();
+        return 'error';
+      }
+      if (!accessToken || !refreshToken || !supportedType) return recoveryRequested ? 'error' : 'none';
       setSession({ access_token: accessToken, refresh_token: refreshToken, expires_in: fragment.get('expires_in'), user: session?.user }, type === 'recovery' ? 'recovery' : 'authenticated');
-      historyObject?.replaceState?.(null, '', `${locationObject.pathname || '/'}${locationObject.search || ''}`);
-      return true;
+      cleanUrl(type === 'recovery');
+      return type === 'recovery' ? 'recovery' : 'session';
     },
   };
 }

@@ -107,19 +107,37 @@ test('PostgREST path errors retain the provider code for endpoint diagnosis', as
   await assert.rejects(client.signIn('a@example.test', 'password123'), (error) => error.status === 404 && error.code === 'PGRST125' && /PGRST125/.test(error.message));
 });
 
-test('password reset uses provider defaults and recovery links are cleaned from the address bar', async () => {
+test('password recovery redirects to the supported callback, creates a recovery session, and updates the password', async () => {
   const storage = new MemoryStorage(), calls = [];
   const client = createSupabaseClient({ supabaseUrl: 'https://unit.supabase.co', anonKey: 'public-anon-key-1234567890', storage, fetchImpl: async (url, options) => { calls.push({ url, options });return url.endsWith('/user') ? response({ id: 'u', email: 'a@example.test' }) : response(null); } });
-  await client.requestPasswordReset('a@example.test');
-  assert.match(calls[0].url, /\/auth\/v1\/recover/);
+  await client.requestPasswordReset('a@example.test', 'http://127.0.0.1:4173/signin?recovery=1');
+  assert.equal(new URL(calls[0].url, 'https://unit.supabase.co').searchParams.get('redirect_to'), 'http://127.0.0.1:4173/signin?recovery=1');
   assert.deepEqual(JSON.parse(calls[0].options.body), { email: 'a@example.test' });
-  const location = { hash: '#access_token=recovery-access&refresh_token=recovery-refresh&expires_in=3600&type=recovery', pathname: '/', search: '?x=1' };
+  const location = { hash: '#access_token=recovery-access&refresh_token=recovery-refresh&expires_in=3600&type=recovery', pathname: '/signin', search: '?recovery=1' };
   let cleaned = '';
-  assert.equal(client.consumeRecoveryRedirect(location, { replaceState: (_state, _title, url) => { cleaned = url; } }), true);
-  assert.equal(cleaned, '/?x=1');
+  assert.equal(client.consumeRecoveryRedirect(location, { replaceState: (_state, _title, url) => { cleaned = url; } }), 'recovery');
+  assert.equal(cleaned, '/signin');
   assert.equal((await client.getSession()).type, 'recovery');
   await client.updatePassword('new-password');
   assert.match(calls[1].url, /\/auth\/v1\/user/);
   assert.equal(JSON.parse(calls[1].options.body).password, 'new-password');
+  assert.equal(client.session.type, 'authenticated');
+});
+
+test('invalid and expired recovery callbacks return a generic error without creating a session', () => {
+  const storage = new MemoryStorage();
+  const client = createSupabaseClient({ supabaseUrl: 'https://unit.supabase.co', anonKey: 'public-anon-key-1234567890', storage, fetchImpl: async () => response(null) });
+  let cleaned = '';
+  const expired = { hash: '#error=access_denied&error_code=otp_expired&error_description=private-provider-detail', pathname: '/signin', search: '?recovery=1' };
+  assert.equal(client.consumeRecoveryRedirect(expired, { replaceState: (_state, _title, url) => { cleaned = url; } }), 'error');
+  assert.equal(cleaned, '/signin?recovery=1');
+  assert.equal(client.session, null);
+  assert.equal([...storage.values.values()].some((value) => String(value).includes('private-provider-detail')), false);
+  assert.equal(client.consumeRecoveryRedirect({ hash: '', pathname: '/signin', search: '?recovery=1' }), 'error');
+});
+
+test('ordinary signup callbacks still create a normal authenticated session', () => {
+  const client = createSupabaseClient({ supabaseUrl: 'https://unit.supabase.co', anonKey: 'public-anon-key-1234567890', storage: new MemoryStorage(), fetchImpl: async () => response(null) });
+  assert.equal(client.consumeRecoveryRedirect({ hash: '#access_token=signup-access&refresh_token=signup-refresh&type=signup', pathname: '/signin', search: '' }), 'session');
   assert.equal(client.session.type, 'authenticated');
 });
