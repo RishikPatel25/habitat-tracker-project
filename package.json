@@ -7,6 +7,7 @@
     "build": "node scripts/build-pages.js",
     "start": "node server.js",
     "start:test": "node scripts/start-test.js",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/account-flow.test.js tests/analytics.test.js tests/charts.test.js tests/cloud-security.test.js tests/cloud-sync.test.js tests/cloudflare-pages.test.js tests/completion-integrity.test.js tests/dashboard-ui.test.js tests/goals.test.js tests/habit-management.test.js tests/highlights-state.test.js tests/legacy-html.test.js tests/monthly-exports.test.js tests/smart-insights.test.js tests/storage.test.js tests/supabase-client.test.js tests/sync-state-store.test.js tests/test-environment.test.js tests/themes.test.js tests/wellbeing.test.js",
+    "test:supabase-api": "node scripts/supabase-api-test.js"
   }
 }

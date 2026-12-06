@@ -185,7 +185,7 @@ try {
       <div id="accountSetupHelp" class="account-help" hidden>Cloud sign-in is not configured for this deployment. In Vercel, add <code>SUPABASE_URL</code> and <code>SUPABASE_ANON_KEY</code> (the publishable/anon key) under Project Settings → Environment Variables, then redeploy. In Supabase, enable email/password sign-in, allow this site’s URL for redirects, and apply the included database migration. For local development, put those two values in <code>.env.local</code> and restart the app. Never use a service-role key here.</div>
       <form id="accountForm" class="account-form">
         <label for="accountEmail">Email address</label><input id="accountEmail" type="email" autocomplete="email" required maxlength="254" placeholder="you@example.com">
-        <label for="accountPassword">Password</label><input id="accountPassword" type="password" autocomplete="current-password" minlength="8" required placeholder="At least 8 characters">
+        <label id="accountPasswordLabel" for="accountPassword">Password</label><input id="accountPassword" type="password" autocomplete="current-password" minlength="8" required placeholder="At least 8 characters">
         <button class="btn pri" id="accountSubmit" type="submit">Sign in</button>
       </form>
       <div class="account-actions" id="accountSignedOutActions">

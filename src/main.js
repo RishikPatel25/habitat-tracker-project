@@ -12,7 +12,8 @@ import { renderWellbeing } from './features/tracking/wellbeing.js';
 import { persistCompletion, completionValueForInteraction, migrateFutureCompletions } from './features/tracking/completions.js';
 import { buildImagePdfBlob, buildMonthlyCsv, makePrintReadyHtml, renderMonthlyReportCanvas } from './features/exports/monthlyExports.js';
 import { createSupabaseClient, loadCloudConfig } from './features/cloud/supabaseClient.js';
-import { signInAndActivate } from './features/cloud/accountFlow.js';
+import { createSyncStateStore } from './features/cloud/syncStateStore.js';
+import { signInAndActivate, shouldOpenAccountDialog } from './features/cloud/accountFlow.js';
 import { cacheTrackerSnapshot, mergeTrackerSnapshots, normalizeTrackerSnapshot, preserveTrackerSnapshot, readAccountCache, readTrackerSnapshot, trackerSnapshotHasData, writeTrackerSnapshot } from './features/cloud/trackerSync.js';
 import { saveTrackerWithConflictRecovery } from './features/cloud/trackerWrite.js';
 import { deleteGoal as removeGoal, goalProgress, saveGoal, setGoalActive, setGoalCompleted } from './features/goals/goalData.js';
@@ -27,7 +28,7 @@ import { THEME_DEFAULT, THEME_PALETTES, THEME_PRESET_ORDER, THEME_PRESET_LABELS,
 
 
 let charts=null,themeRestyleFrame=0;
-let cloudClient=null,cloudUser=null,cloudReady=false,cloudHydrating=false,cloudSaveTimer=null,cloudSaveChain=Promise.resolve(),cloudRevision=0,cloudGeneration=0,accountMode='signin',recoveryMode=false;
+let cloudClient=null,cloudUser=null,cloudReady=false,cloudHydrating=false,cloudSaveTimer=null,cloudSaveChain=Promise.resolve(),cloudRevision=0,cloudGeneration=0,accountMode='signin',recoveryMode=false,recoveryError=false,syncStateStore=null,syncStorageReady=false,syncStorageError='',trackerMutationGeneration=0;
 
 const $=id=>document.getElementById(id);
 
@@ -94,50 +95,78 @@ function storageWarning(message){let el=$('storageWarning');if(!el){el=document.
 
 const safeStorage=createSafeStorage(storageWarning),read=safeStorage.read,writeLocal=safeStorage.write,validObject=isPlainObject,preserveRaw=safeStorage.preserveRaw;
 const CLOUD_DATA_KEYS=new Set(['ht_habits','ht_archived','ht_goals','ht_checks','ht_mood','ht_sleep','ht_notes','ht_theme','ht_theme_settings','ht_focus_mode']);
-function write(key,value){const ok=writeLocal(key,value);if(ok&&cloudReady&&!cloudHydrating&&CLOUD_DATA_KEYS.has(key))queueCloudSave();return ok}
+function write(key,value){const ok=writeLocal(key,value);if(ok&&!cloudHydrating&&CLOUD_DATA_KEYS.has(key)){trackerMutationGeneration++;if(cloudReady)queueCloudSave()}return ok}
 
 function currentTrackerSnapshot(){return normalizeTrackerSnapshot({habits:trackerState.habits,archivedHabits:trackerState.archivedHabits,goals:trackerState.goals,checksData:trackerState.checksData,moodData:trackerState.moodData,sleepData:trackerState.sleepData,notes:trackerState.notes,theme:trackerState.themeSettings?.appearance||'dark',themeSettings:trackerState.themeSettings,focusMode:trackerState.focusMode})}
 function accountStatus(message){const el=$('accountStatus');if(el)el.textContent=message||''}
 function setCloudIndicator(message){const el=$('cloudSyncIndicator');if(!el)return;el.textContent=message;el.title=message;el.setAttribute('aria-label',message);const value=String(message).toLowerCase();el.dataset.status=/saving|syncing/.test(value)?'busy':/saved to cloud|sync ready/.test(value)?'saved':/offline/.test(value)?'offline':/error|attention|failed/.test(value)?'error':/local only|not signed in/.test(value)?'local':'idle'}
 const cloudPendingKey=userId=>`ht_cloud_pending_${String(userId).replace(/[^a-zA-Z0-9_-]/g,'_')}`;
-function updateAccountUi(message){const signedIn=!!cloudUser;$('accountSignedOutActions').hidden=signedIn;$('accountSignedInActions').hidden=!signedIn;$('accountForm').hidden=!cloudClient||signedIn&&!recoveryMode;$('accountSubmit').textContent=recoveryMode?'Set new password':accountMode==='signin'?'Sign in':'Create account';$('accountSetupHelp').hidden=!!cloudClient;$('accountEmailLabel').textContent=cloudUser?.email||'';const name=cloudUser?.user_metadata?.full_name||cloudUser?.user_metadata?.name||cloudUser?.email?.split('@')[0]||'';$('accountTitle').textContent=signedIn?'Your account':accountMode==='signup'?'Create your account':'Welcome back';$('accountModal').querySelector('.account-description').textContent=recoveryMode?'Enter a new password for your account.':signedIn?'Your Ritual Habit account is synced.':accountMode==='signup'?'Create an account to sync your habits across devices.':'Sign in to sync your habits and progress.';$('profileLabel').textContent=signedIn?(name.length>16?`${name.slice(0,15)}…`:name):'Sign in';$('accountBtn').setAttribute('aria-label',signedIn?`Account for ${name}`:'Sign in to your account');const avatar=$('profileAvatar'),avatarUrl=cloudUser?.user_metadata?.avatar_url||cloudUser?.user_metadata?.picture||'';avatar.replaceChildren();if(avatarUrl){const image=document.createElement('img');image.src=avatarUrl;image.alt='';image.referrerPolicy='no-referrer';image.onerror=()=>{image.remove();avatar.textContent=(name||'U').trim().slice(0,1).toUpperCase()};avatar.append(image)}else avatar.textContent=signedIn?(name.trim().slice(0,1).toUpperCase()||'U'):'U';if(message)accountStatus(message);if(!cloudClient)setCloudIndicator('Local only');else if(signedIn&&!message)setCloudIndicator('Cloud sync ready');else if(!signedIn)setCloudIndicator('Not signed in')}
+function pauseCloudSync(error){syncStorageReady=false;syncStorageError=error?.message||'Browser sync storage failed.';cloudReady=false;setCloudIndicator('Sync needs attention');accountStatus(`${syncStorageError} Your local tracker data is preserved; cloud synchronization is paused.`)}
+function updateAccountUi(message){const signedIn=!!cloudUser,resetting=recoveryMode;$('accountSignedOutActions').hidden=signedIn||resetting;$('accountSignedInActions').hidden=!signedIn||resetting;$('accountForm').hidden=!cloudClient||signedIn&&!resetting;$('accountEmail').hidden=resetting;$('accountModal').querySelector('label[for="accountEmail"]').hidden=resetting;$('accountEmail').required=!resetting;$('accountPasswordLabel').textContent=resetting?'New password':'Password';$('accountPassword').autocomplete=resetting||accountMode==='signup'?'new-password':'current-password';$('accountPassword').placeholder=resetting?'At least 8 characters':'At least 8 characters';$('accountSubmit').textContent=resetting?'Set new password':accountMode==='signin'?'Sign in':'Create account';$('accountModeToggle').hidden=resetting;$('accountSetupHelp').hidden=!!cloudClient;$('accountEmailLabel').textContent=cloudUser?.email||'';const name=cloudUser?.user_metadata?.full_name||cloudUser?.user_metadata?.name||cloudUser?.email?.split('@')[0]||'';$('accountTitle').textContent=resetting?'Set a new password':recoveryError?'Password reset link unavailable':signedIn?'Your account':accountMode==='signup'?'Create your account':'Welcome back';$('accountModal').querySelector('.account-description').textContent=resetting?'Choose a new password for your Ritual Habit account.':recoveryError?'This password reset link is invalid or expired. Request a new link to continue.':signedIn?'Your Ritual Habit account is synced.':accountMode==='signup'?'Create an account to sync your habits across devices.':'Sign in to sync your habits and progress.';$('profileLabel').textContent=signedIn?(name.length>16?`${name.slice(0,15)}…`:name):'Sign in';$('accountBtn').setAttribute('aria-label',signedIn?`Account for ${name}`:'Sign in to your account');const avatar=$('profileAvatar'),avatarUrl=cloudUser?.user_metadata?.avatar_url||cloudUser?.user_metadata?.picture||'';avatar.replaceChildren();if(avatarUrl){const image=document.createElement('img');image.src=avatarUrl;image.alt='';image.referrerPolicy='no-referrer';image.onerror=()=>{image.remove();avatar.textContent=(name||'U').trim().slice(0,1).toUpperCase()};avatar.append(image)}else avatar.textContent=signedIn?(name.trim().slice(0,1).toUpperCase()||'U'):'U';if(message)accountStatus(message);if(!cloudClient)setCloudIndicator('Local only');else if(signedIn&&!message)setCloudIndicator('Cloud sync ready');else if(!signedIn)setCloudIndicator('Not signed in')}
 function openAccountDialog(){closeMoreMenu(false);updateAccountUi();const m=$('accountModal');m.classList.add('open');m.setAttribute('aria-hidden','false');$('accountBtn').setAttribute('aria-expanded','true');(recoveryMode?$('accountPassword'):cloudUser?$('accountModal').querySelector('#accountSignedInActions button'):$('accountEmail')).focus()}
 function closeAccountDialog(){const m=$('accountModal');if(!m.classList.contains('open'))return;m.classList.remove('open');m.setAttribute('aria-hidden','true');$('accountBtn').setAttribute('aria-expanded','false');if(location.pathname==="/signin"||location.pathname==="/signin/"){try{history.replaceState({},"","/app")}catch{}}$('accountBtn').focus()}
-function toggleAccountMode(){accountMode=accountMode==='signin'?'signup':'signin';recoveryMode=false;$('accountPassword').autocomplete=accountMode==='signin'?'current-password':'new-password';$('accountSubmit').textContent=accountMode==='signin'?'Sign in':'Create account';$('accountModeToggle').textContent=accountMode==='signin'?'Create account':'Back to sign in';$('accountTitle').textContent=accountMode==='signup'?'Create your account':'Welcome back';$('accountModal').querySelector('.account-description').textContent=accountMode==='signup'?'Create an account to sync your habits across devices.':'Sign in to sync your habits and progress.';$('accountForm').hidden=!cloudClient||!!cloudUser;accountStatus(accountMode==='signup'?'Use an email address you can verify and a password of at least 8 characters.':'');}
+function toggleAccountMode(){accountMode=accountMode==='signin'?'signup':'signin';recoveryMode=false;recoveryError=false;$('accountPassword').autocomplete=accountMode==='signin'?'current-password':'new-password';$('accountSubmit').textContent=accountMode==='signin'?'Sign in':'Create account';$('accountModeToggle').textContent=accountMode==='signin'?'Create account':'Back to sign in';$('accountTitle').textContent=accountMode==='signup'?'Create your account':'Welcome back';$('accountModal').querySelector('.account-description').textContent=accountMode==='signup'?'Create an account to sync your habits across devices.':'Sign in to sync your habits and progress.';$('accountForm').hidden=!cloudClient||!!cloudUser;accountStatus(accountMode==='signup'?'Use an email address you can verify and a password of at least 8 characters.':'');updateAccountUi($('accountStatus').textContent)}
 
 function queueCloudSave(){
   if(!cloudClient||!cloudUser||!cloudReady)return;
+  if(!syncStorageReady||!syncStateStore){pauseCloudSync(new Error(syncStorageError||'Browser sync storage is unavailable.'));return}
   const userId=cloudUser.id,generation=cloudGeneration;
   try{localStorage.setItem('ht_cloud_owner',userId);localStorage.setItem(cloudPendingKey(userId),'true')}catch{storageWarning('Could not mark the pending cloud sync in browser storage. Your recent data is still saved locally.')}
   setCloudIndicator(navigator.onLine===false?'Offline · saved on this device':'Saving…');
   clearTimeout(cloudSaveTimer);
   cloudSaveTimer=setTimeout(()=>{
-    const snapshot=currentTrackerSnapshot();
+    const snapshot=currentTrackerSnapshot(),localGeneration=trackerMutationGeneration;
     try{cacheTrackerSnapshot(userId,snapshot);localStorage.setItem('ht_cloud_owner',userId);localStorage.setItem(cloudPendingKey(userId),'true')}catch{storageWarning('Cloud sync cache is full. Your recent changes remain in this browser, but cloud retry may need free storage space.')}
     cloudSaveChain=cloudSaveChain.catch(()=>{}).then(async()=>{
       if(!cloudUser||cloudUser.id!==userId||!cloudReady||cloudGeneration!==generation)return;
       if(navigator.onLine===false){setCloudIndicator('Offline · saved on this device');return}
       setCloudIndicator('Syncing…');
-      try{await saveCloudSnapshot(userId,snapshot);if(stableJson(currentTrackerSnapshot())===stableJson(snapshot))localStorage.removeItem(cloudPendingKey(userId));setCloudIndicator('Saved to cloud');accountStatus('Your tracker is synced.');}
-      catch(error){setCloudIndicator('Sync needs attention');accountStatus(`Saved on this device; cloud sync failed: ${error.message}`);}
+      try{
+        await syncStateStore.setPending(userId,{snapshot,generation:localGeneration,baseRevision:cloudRevision});
+        await saveCloudSnapshot(userId,snapshot,{localGeneration,accountGeneration:generation});
+        if(trackerMutationGeneration===localGeneration)localStorage.removeItem(cloudPendingKey(userId));
+        else localStorage.setItem(cloudPendingKey(userId),'true');
+        setCloudIndicator('Saved to cloud');accountStatus('Your tracker is synced.');
+      }
+      catch(error){if(error?.syncStorageFailure)pauseCloudSync(error);else{setCloudIndicator('Sync needs attention');accountStatus(`Saved on this device; cloud sync failed: ${error.message}`)}}
     });
   },650);
 }
 
 function stableJson(value){if(Array.isArray(value))return`[${value.map(stableJson).join(',')}]`;if(value&&typeof value==='object')return`{${Object.keys(value).sort().map(key=>`${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;return JSON.stringify(value)}
 function savedRevision(result,fallback){const row=Array.isArray(result)?result[0]:null;return Number.isSafeInteger(Number(row?.revision))?Number(row.revision):fallback+1}
-async function saveCloudSnapshot(userId,snapshot){
+async function saveCloudSnapshot(userId,snapshot,{localGeneration=trackerMutationGeneration,accountGeneration=cloudGeneration}={}){
   const result=await saveTrackerWithConflictRecovery(cloudClient,userId,snapshot,cloudRevision);
-  cloudRevision=result.revision;
-  if(result.merged)await applyAccountSnapshot(userId,result.snapshot);
+  let acknowledgedSnapshot=result.snapshot,revision=result.revision;
+  if(!Number.isSafeInteger(revision)||revision<1){
+    const verified=await cloudClient.getTracker(userId);
+    if(!verified||stableJson(normalizeTrackerSnapshot(verified.data))!==stableJson(normalizeTrackerSnapshot(result.snapshot)))throw new Error('The server save could not be confirmed. Your local copy remains pending.');
+    acknowledgedSnapshot=verified.data;revision=Number(verified.revision);
+  }
+  if(!Number.isSafeInteger(revision)||revision<1)throw new Error('The server revision could not be confirmed. Your local copy remains pending.');
+  if(!cloudUser||cloudUser.id!==userId||cloudGeneration!==accountGeneration)return result;
+  const currentGeneration=trackerMutationGeneration,currentLocal=currentTrackerSnapshot();
+  const localAfterMerge=result.merged&&currentGeneration>localGeneration?mergeTrackerSnapshots(currentLocal,result.snapshot):result.merged?result.snapshot:currentLocal;
+  try{await syncStateStore.acknowledgeSave(userId,{snapshot:acknowledgedSnapshot,revision,savedGeneration:localGeneration,currentGeneration,currentSnapshot:localAfterMerge})}
+  catch(error){error.syncStorageFailure=true;throw error}
+  cloudRevision=revision;
+  if(result.merged&&stableJson(currentTrackerSnapshot())!==stableJson(localAfterMerge))await applyTrackerSnapshotToBrowser(localAfterMerge);
+  return {...result,revision,snapshot:acknowledgedSnapshot};
 }
-async function saveAndVerifyCloud(userId,snapshot,expectedRevision){const result=await cloudClient.saveTracker(userId,snapshot,expectedRevision);cloudRevision=savedRevision(result,expectedRevision);const verified=await cloudClient.getTracker(userId);if(!verified||stableJson(normalizeTrackerSnapshot(verified.data))!==stableJson(normalizeTrackerSnapshot(snapshot)))throw new Error('Cloud verification did not match the records sent. Your browser data is still intact; retry from the account dialog.');cloudRevision=Number(verified.revision)||cloudRevision;return verified}
+async function saveAndVerifyCloud(userId,snapshot,expectedRevision){await cloudClient.saveTracker(userId,snapshot,expectedRevision);const verified=await cloudClient.getTracker(userId);if(!verified||stableJson(normalizeTrackerSnapshot(verified.data))!==stableJson(normalizeTrackerSnapshot(snapshot)))throw new Error('Cloud verification did not match the records sent. Your browser data is still intact; retry from the account dialog.');const revision=Number(verified.revision);if(!Number.isSafeInteger(revision)||revision<1)throw new Error('The cloud save revision could not be confirmed. Your browser data is still intact; retry from the account dialog.');cloudRevision=revision;return verified}
 
-async function applyAccountSnapshot(userId,snapshot){
+async function applyTrackerSnapshotToBrowser(snapshot){
   cloudHydrating=true;
   let migratedPlans=0;
-  try{writeTrackerSnapshot(snapshot,localStorage);localStorage.setItem('ht_cloud_owner',userId);cacheTrackerSnapshot(userId,snapshot);localStorage.removeItem(cloudPendingKey(userId));migratedPlans=loadSavedData();renderNotes();if(charts){populateDateSelectors();updateCalendar()}}
+  try{writeTrackerSnapshot(snapshot,localStorage);migratedPlans=loadSavedData();renderNotes();if(charts){populateDateSelectors();updateCalendar()}}
   finally{cloudHydrating=false}
+  return migratedPlans;
+}
+
+async function applyAccountSnapshot(userId,snapshot,{keepPending=false}={}){
+  let migratedPlans=0;
+  try{localStorage.setItem('ht_cloud_owner',userId);cacheTrackerSnapshot(userId,snapshot);if(!keepPending)localStorage.removeItem(cloudPendingKey(userId));migratedPlans=await applyTrackerSnapshotToBrowser(snapshot)}
+  catch(error){throw new Error(`Cloud data was saved, but browser sync state could not be safely applied: ${error.message}`)}
   if(migratedPlans&&cloudReady)queueCloudSave();
   return migratedPlans;
 }
@@ -145,11 +174,27 @@ async function applyAccountSnapshot(userId,snapshot){
 async function activateCloudAccount(session,{startup=false}={}){
   cloudGeneration++;clearTimeout(cloudSaveTimer);cloudReady=false;
   const user=session?.user||await cloudClient.getUser();if(!user?.id)throw new Error('The signed-in session did not include a user account.');
-  cloudUser=user;recoveryMode=session?.type==='recovery';updateAccountUi('Loading your private cloud tracker…');
+  cloudUser=user;recoveryMode=session?.type==='recovery';
+  if(!syncStorageReady||!syncStateStore){updateAccountUi(`${syncStorageError||'Browser sync storage is unavailable.'} Your local tracker data is preserved; cloud synchronization is paused.`);throw new Error(syncStorageError||'Browser sync storage is unavailable. Cloud sync is paused; local tracker data is preserved.')}
+  updateAccountUi('Loading your private cloud tracker…');
   const currentOwner=localStorage.getItem('ht_cloud_owner'),localSnapshot=currentTrackerSnapshot(),hasLocal=trackerSnapshotHasData(localSnapshot),sameAccount=currentOwner===user.id;
-  const cached=readAccountCache(user.id),hasPending=localStorage.getItem(cloudPendingKey(user.id))==='true',hasOwnCachedData=hasPending&&trackerSnapshotHasData(cached);
-  const remoteRow=await cloudClient.getTracker(user.id);let chosen=remoteRow?normalizeTrackerSnapshot(remoteRow.data):normalizeTrackerSnapshot({});
+  const legacyCache=readAccountCache(user.id),legacyPending=localStorage.getItem(cloudPendingKey(user.id))==='true';
+  const remoteRow=await cloudClient.getTracker(user.id);
   cloudRevision=Number(remoteRow?.revision)||0;
+  let syncState=await syncStateStore.getAccount(user.id);
+  if(!syncState.pending&&legacyPending){
+    const legacySnapshot=sameAccount&&hasLocal?localSnapshot:legacyCache;
+    await syncStateStore.migrateLegacyPending(user.id,{snapshot:legacySnapshot,generation:syncState.pending?.generation||0});
+    syncState=await syncStateStore.getAccount(user.id);
+  }
+  if(!syncState.base){
+    const initialSnapshot=remoteRow?remoteRow.data:normalizeTrackerSnapshot({});
+    await syncStateStore.initializeBaseFromRead(user.id,initialSnapshot,cloudRevision);
+    syncState=await syncStateStore.getAccount(user.id);
+  }
+  trackerMutationGeneration=Math.max(trackerMutationGeneration,Number(syncState.pending?.generation)||0);
+  const cached=syncState.pending?.snapshot||legacyCache,hasPending=!!syncState.pending||legacyPending,hasOwnCachedData=hasPending&&trackerSnapshotHasData(cached);
+  let chosen=remoteRow?normalizeTrackerSnapshot(remoteRow.data):normalizeTrackerSnapshot({});
   let localCandidate=hasPending&&(trackerSnapshotHasData(cached)||sameAccount&&hasLocal)?mergeTrackerSnapshots(cached,sameAccount?localSnapshot:{}):(!currentOwner&&hasLocal?localSnapshot:null);
   migrateFutureCompletions(chosen.checksData,new Date());
   if(localCandidate)migrateFutureCompletions(localCandidate.checksData,new Date());
@@ -161,15 +206,23 @@ async function activateCloudAccount(session,{startup=false}={}){
     if(importLocal)chosen=mergeTrackerSnapshots(localCandidate,chosen);else localCandidate=null;
   }
   const needsWrite=!remoteRow||!!localCandidate&&(!sameAccount||hasPending||stableJson(chosen)!==stableJson(normalizeTrackerSnapshot(remoteRow.data)));
+  const savedGeneration=trackerMutationGeneration;
+  let applySnapshot=chosen,keepPending=false;
   if(needsWrite){
     if(!sameAccount&&hasLocal)preserveTrackerSnapshot(localStorage);
-    const verified=await saveAndVerifyCloud(user.id,chosen,cloudRevision);cloudRevision=Number(verified.revision)||cloudRevision;
+    await syncStateStore.setPending(user.id,{snapshot:chosen,generation:savedGeneration,baseRevision:cloudRevision,requiresReconciliation:syncState.pending?.requiresReconciliation===true});
+    const verified=await saveAndVerifyCloud(user.id,chosen,cloudRevision),currentGeneration=trackerMutationGeneration;
+    applySnapshot=currentGeneration>savedGeneration?mergeTrackerSnapshots(currentTrackerSnapshot(),verified.data):verified.data;
+    keepPending=currentGeneration>savedGeneration;
+    try{await syncStateStore.acknowledgeSave(user.id,{snapshot:verified.data,revision:Number(verified.revision),savedGeneration,currentGeneration,currentSnapshot:applySnapshot})}
+    catch(error){error.syncStorageFailure=true;throw error}
+    cloudRevision=Number(verified.revision);
   }else if(!sameAccount&&hasLocal)preserveTrackerSnapshot(localStorage);
-  const migratedPlans=await applyAccountSnapshot(user.id,chosen);cloudReady=true;if(migratedPlans)queueCloudSave();recoveryMode=session?.type==='recovery';updateAccountUi(recoveryMode?'Set a new password below.':'Signed in. Your cloud tracker is ready.');setCloudIndicator('Saved to cloud');
+  const migratedPlans=await applyAccountSnapshot(user.id,applySnapshot,{keepPending});cloudReady=true;if(migratedPlans||keepPending)queueCloudSave();recoveryMode=session?.type==='recovery';updateAccountUi(recoveryMode?'Set a new password below.':'Signed in. Your cloud tracker is ready.');setCloudIndicator('Saved to cloud');
 }
 
 async function configureCloud(){
-  try{const config=await loadCloudConfig();if(!config.configured){cloudClient=null;updateAccountUi('');return null}cloudClient=createSupabaseClient(config);cloudClient.consumeRecoveryRedirect();updateAccountUi('Sign in or create an account to enable cloud sync.');setCloudIndicator('Not signed in');return cloudClient}
+  try{const config=await loadCloudConfig();if(!config.configured){cloudClient=null;updateAccountUi('');return null}cloudClient=createSupabaseClient(config);const callback=cloudClient.consumeRecoveryRedirect();recoveryMode=callback==='recovery';recoveryError=callback==='error';syncStateStore=createSyncStateStore();try{await syncStateStore.open();syncStorageReady=true;syncStorageError=''}catch(error){syncStorageReady=false;syncStorageError=error.message}if(recoveryError)accountStatus('This password reset link is invalid or expired. Request a new link to continue.');updateAccountUi(recoveryError?'This password reset link is invalid or expired. Request a new link to continue.':syncStorageReady?'Sign in or create an account to enable cloud sync.':`${syncStorageError} Local tracker data remains available; cloud sync is paused.`);if(syncStorageReady)setCloudIndicator('Not signed in');else setCloudIndicator('Sync needs attention');return cloudClient}
   catch(error){cloudClient=null;$('accountSetupHelp').hidden=false;accountStatus(`Cloud setup could not be loaded: ${error.message}`);setCloudIndicator('Cloud setup error');return null}
 }
 
@@ -177,20 +230,38 @@ async function submitAccountForm(event){
   event.preventDefault();if(!cloudClient)return;
   const button=$('accountSubmit'),email=$('accountEmail').value.trim(),password=$('accountPassword').value;button.disabled=true;accountStatus('Contacting the secure account provider…');
   try{
-    if(recoveryMode){await cloudClient.updatePassword(password);recoveryMode=false;accountMode='signin';$('accountPassword').value='';updateAccountUi('Password updated. Your account is signed in.');return}
+    if(recoveryMode){await cloudClient.updatePassword(password);recoveryMode=false;recoveryError=false;accountMode='signin';$('accountPassword').value='';updateAccountUi('Password updated. Your account is signed in.');return}
     if(accountMode==='signup'){
       const created=await cloudClient.signUp(email,password);
       if(!created.session){accountStatus('Check your email for the verification link, then return here to sign in.');return}
-      await activateCloudAccount(created.session);accountMode='signin';$('accountModeToggle').textContent='Create account';closeAccountDialog();return;
+      await activateCloudAccount(created.session);accountMode='signin';recoveryError=false;$('accountModeToggle').textContent='Create account';closeAccountDialog();return;
     }
     await signInAndActivate(cloudClient,email,password,activateCloudAccount);
+    recoveryError=false;
     closeAccountDialog();
   }catch(error){const message=error.phase==='tracker-load'?`Signed in, but the cloud tracker could not be loaded: ${error.message||'Check your connection and retry.'}`:error.phase==='authentication'?`Sign-in failed: ${error.message||'Check your email and password.'}`:error.message||'Account request failed. Check your connection and try again.';accountStatus(message);if(error.phase==='tracker-load')setCloudIndicator('Cloud tracker needs attention')}finally{button.disabled=false;updateAccountUi($('accountStatus').textContent)}
 }
 
-async function sendPasswordReset(){if(!cloudClient){accountStatus('Set up Supabase before requesting a password reset.');return}try{await cloudClient.requestPasswordReset($('accountEmail').value.trim());accountStatus('If the account exists, a password reset link will arrive by email.')}catch(error){accountStatus(error.message)}}
+async function sendPasswordReset(){if(!cloudClient){accountStatus('Set up Supabase before requesting a password reset.');return}try{const redirectTo=new URL('/signin?recovery=1',location.origin).toString();await cloudClient.requestPasswordReset($('accountEmail').value.trim(),redirectTo);recoveryError=false;accountStatus('If the account exists, a password reset link will arrive by email.')}catch(error){accountStatus(error.message)}}
 
-async function signOutAccount(){if(!cloudUser)return;const oldUser=cloudUser;cloudGeneration++;try{cacheTrackerSnapshot(oldUser.id,currentTrackerSnapshot())}catch{}cloudReady=false;clearTimeout(cloudSaveTimer);try{await cloudClient.signOut()}catch(error){accountStatus(`Signed out on this device. Provider sign-out could not be reached: ${error.message}`)}cloudUser=null;accountMode='signin';recoveryMode=false;$('accountPassword').value='';$('accountSubmit').textContent='Sign in';$('accountModeToggle').textContent='Create account';cloudHydrating=true;try{writeTrackerSnapshot({habits:[],archivedHabits:[],goals:[],checksData:{},moodData:{},sleepData:{},notes:[],theme:'dark',themeSettings:null,focusMode:false},localStorage);localStorage.removeItem('ht_cloud_owner');loadSavedData();renderNotes();if(charts){populateDateSelectors();updateCalendar()}}finally{cloudHydrating=false}updateAccountUi('Signed out. This account’s local recovery cache is kept on this device.');setCloudIndicator('Not signed in')}
+async function signOutAccount(){
+  if(!cloudUser)return;
+  const oldUser=cloudUser,snapshot=currentTrackerSnapshot(),generation=trackerMutationGeneration;
+  try{
+    // Keep an account-scoped recovery copy and marker before clearing the shared browser tracker.
+    cacheTrackerSnapshot(oldUser.id,snapshot);localStorage.setItem('ht_cloud_owner',oldUser.id);localStorage.setItem(cloudPendingKey(oldUser.id),'true');
+  }catch(error){accountStatus(`Could not preserve this account’s local tracker before signing out: ${error.message}. Your data remains open and unchanged.`);return}
+  cloudGeneration++;cloudReady=false;clearTimeout(cloudSaveTimer);
+  if(syncStorageReady&&syncStateStore){
+    try{await syncStateStore.setPending(oldUser.id,{snapshot,generation,baseRevision:cloudRevision})}
+    catch(error){pauseCloudSync(error)}
+  }else pauseCloudSync(new Error(syncStorageError||'Browser sync storage is unavailable.'));
+  try{await cloudClient.signOut()}catch(error){accountStatus(`Signed out on this device. Provider sign-out could not be reached: ${error.message}`)}
+  cloudUser=null;accountMode='signin';recoveryMode=false;recoveryError=false;$('accountPassword').value='';$('accountSubmit').textContent='Sign in';$('accountModeToggle').textContent='Create account';cloudHydrating=true;
+  try{writeTrackerSnapshot({habits:[],archivedHabits:[],goals:[],checksData:{},moodData:{},sleepData:{},notes:[],theme:'dark',themeSettings:null,focusMode:false},localStorage);localStorage.removeItem('ht_cloud_owner');loadSavedData();renderNotes();if(charts){populateDateSelectors();updateCalendar()}}
+  finally{cloudHydrating=false}
+  updateAccountUi('Signed out. This account’s local recovery copy is kept separately on this device.');setCloudIndicator('Not signed in');
+}
 
 window.addEventListener('online',()=>{if(cloudUser&&cloudReady)queueCloudSave()});
 
@@ -660,14 +731,14 @@ async function initialize(){
     loadSavedData();
     if(cloudClient){
       const recovered=cloudClient.session?.type==='recovery';recoveryMode=recovered;
-      try{const session=await cloudClient.getSession();if(session)await activateCloudAccount(session,{startup:true});}
+      try{const session=await cloudClient.getSession();if(session&&!recoveryError)await activateCloudAccount(session,{startup:true});}
       catch(error){cloudReady=false;cloudUser=cloudClient.session?.user||cloudUser;updateAccountUi(cloudUser?`Signed in, but cloud data could not be loaded: ${error.message}. Your local browser data is still available; retry when the connection is ready.`:`Could not load cloud data: ${error.message}. Your local browser data is still available; retry sign-in when the connection is ready.`)}
     }
     charts=createCharts({css,warn:storageWarning});charts.rebuild();populateDateSelectors();updateCalendar();
   }catch(error){storageWarning(`Startup could not finish: ${error.message}`);try{loadSavedData();charts=createCharts({css,warn:storageWarning});charts.rebuild();populateDateSelectors();updateCalendar()}catch{}}
   finally{
     document.documentElement.classList.remove('cloud-booting');
-    if(location.pathname==='/signin'||new URLSearchParams(location.search).has('account'))openAccountDialog();
+    if(shouldOpenAccountDialog({pathname:location.pathname,search:location.search,recoveryMode,recoveryError}))openAccountDialog();
   }
 }
 
@@ -715,7 +786,14 @@ async function downloadMonthlyPdf(){
 
 function openImportPicker(){$('importDataInput').click()}
 
-async function handleImportFile(event){const file=event.target.files?.[0];if(!file)return;try{const payload=JSON.parse(await file.text());let allowReplace=false;try{allowReplace=confirm('Importing replaces the Ritual Habit data in this browser. A recovery backup will be saved first. Continue?')}catch{}importLocalData(payload,localStorage,{allowReplace});alert('Ritual Habit data imported. The page will reload now.');location.reload()}catch(error){storageWarning(error.message||'Could not import this backup. Existing data was preserved.')}finally{event.target.value=''}}
+async function handleImportFile(event){const file=event.target.files?.[0];if(!file)return;try{const payload=JSON.parse(await file.text());let allowReplace=false;try{allowReplace=confirm('Importing replaces the Ritual Habit data in this browser. A recovery backup will be saved first. Continue?')}catch{}
+  const owner=cloudUser?.id&&localStorage.getItem('ht_cloud_owner')===cloudUser.id?cloudUser.id:null;
+  // Mark before replacing local data so a reload can recover it even if IndexedDB fails.
+  if(owner)localStorage.setItem(cloudPendingKey(owner),'true');
+  importLocalData(payload,localStorage,{allowReplace});
+  if(owner){const snapshot=readTrackerSnapshot(localStorage),generation=++trackerMutationGeneration;cacheTrackerSnapshot(owner,snapshot);if(syncStorageReady&&syncStateStore){try{await syncStateStore.setPending(owner,{snapshot,generation,baseRevision:cloudRevision})}catch(error){pauseCloudSync(error)}}}
+  alert(owner&&!syncStorageReady?'Data imported on this device. Cloud sync is paused; your import is marked for recovery.':'Ritual Habit data imported. The page will reload now.');location.reload()
+}catch(error){storageWarning(error.message||'Could not import this backup. Existing data was preserved.')}finally{event.target.value=''}}
 
 $('importDataInput')?.addEventListener('change',handleImportFile);
 

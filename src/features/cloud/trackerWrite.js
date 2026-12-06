@@ -1,8 +1,8 @@
 import { mergeTrackerSnapshots } from './trackerSync.js';
 
-function revisionFromResult(result, fallback) {
+function revisionFromResult(result) {
   const row = Array.isArray(result) ? result[0] : null;
-  return Number.isSafeInteger(Number(row?.revision)) ? Number(row.revision) : fallback + 1;
+  return Number.isSafeInteger(Number(row?.revision)) ? Number(row.revision) : null;
 }
 
 function isRevisionConflict(error) {
@@ -13,7 +13,7 @@ function isRevisionConflict(error) {
 export async function saveTrackerWithConflictRecovery(client, userId, snapshot, expectedRevision) {
   try {
     const result = await client.saveTracker(userId, snapshot, expectedRevision);
-    return { snapshot, revision: revisionFromResult(result, expectedRevision), merged: false };
+    return { snapshot, revision: revisionFromResult(result), merged: false };
   } catch (error) {
     if (!isRevisionConflict(error)) throw error;
     const latest = await client.getTracker(userId);
@@ -21,6 +21,6 @@ export async function saveTrackerWithConflictRecovery(client, userId, snapshot, 
     const latestRevision = Number(latest.revision) || 0;
     const merged = mergeTrackerSnapshots(snapshot, latest.data);
     const result = await client.saveTracker(userId, merged, latestRevision);
-    return { snapshot: merged, revision: revisionFromResult(result, latestRevision), merged: true };
+    return { snapshot: merged, revision: revisionFromResult(result), merged: true };
   }
 }
